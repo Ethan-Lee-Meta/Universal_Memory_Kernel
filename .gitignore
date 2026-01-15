@@ -1,0 +1,10 @@
+.umk_root/
+artifacts/gate_runs/
+.venv/
+__pycache__/
+*.pyc
+.env
+.env.local
+node_modules/
+.agent/
+.gemini/
