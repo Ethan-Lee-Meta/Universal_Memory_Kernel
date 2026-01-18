@@ -1,0 +1,13 @@
+from .system import router as system_router
+from .projects import router as projects_router
+from .policies import router as policies_router
+from .sources import router as sources_router
+from .search import router as search_router
+from .contextpacks import router as contextpacks_router
+from .governance import router as governance_router
+from .runs import router as runs_router
+from .changesets import router as changesets_router
+from .capsules import router as capsules_router
+from .cache import router as cache_router
+from .evaluations import router as evaluations_router
+from .replay import router as replay_router

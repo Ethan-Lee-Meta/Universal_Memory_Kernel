@@ -1,0 +1,1920 @@
+完整 OpenAPI 3.1：openapi_v2.yaml
+
+这是“全量文件”，包含 v1 端点 + v2 增量，并按你已确认的规则锁死：
+
+/search：mode=vector 且 vector_search=false → 501 UMK_ERR_NOT_ENABLED（不降级）
+
+/search：mode=hybrid 且 vector_search=false → 降级 lex-only，debug.degraded 标注
+
+/v1/metrics：v2.0 MUST
+
+/v1/policies list：MUST
+
+workspace 创建：description 强制要求初始化 current_state.json 空壳（行为性约束）
+
+openapi: 3.1.0
+info:
+  title: UMK Local-First API
+  version: "2.0.0"
+  description: >
+    Universal Memory Kernel (UMK) v2.0 Local-First (single-machine) REST API.
+    Compatibility: includes v1 endpoints; adds v2 cache and replay.
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+servers:
+  - url: http://127.0.0.1:{port}
+    variables:
+      port:
+        default: "8787"
+
+tags:
+  - name: Meta
+  - name: Projects
+  - name: Policies
+  - name: Sources
+  - name: Retrieval
+  - name: Governance
+  - name: Context
+  - name: ChangeSets
+  - name: Capsules
+  - name: Evaluations
+  - name: Cache
+  - name: Replay
+
+security:
+  - bearerAuth: []
+
+paths:
+  /v1/health:
+    get:
+      tags: [Meta]
+      summary: Health check
+      operationId: healthCheck
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HealthEnvelope" }
+        "500":
+          $ref: "#/components/responses/Error500"
+
+  /v1/capabilities:
+    get:
+      tags: [Meta]
+      summary: Runtime capabilities (feature availability & degradations)
+      operationId: getCapabilities
+      security: []
+      responses:
+        "200":
+          description: Capabilities
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CapabilitiesEnvelope" }
+        "500":
+          $ref: "#/components/responses/Error500"
+
+  /v1/metrics:
+    get:
+      tags: [Meta]
+      summary: Metrics (v2.0 MUST). JSON metrics for local-first runtime.
+      operationId: getMetrics
+      security: []
+      responses:
+        "200":
+          description: Metrics JSON
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MetricsEnvelope" }
+        "500":
+          $ref: "#/components/responses/Error500"
+
+  /v1/projects:
+    post:
+      tags: [Projects]
+      summary: Create a project
+      operationId: createProject
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateProjectRequest" }
+      responses:
+        "200":
+          description: Project created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreateProjectEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "404": { $ref: "#/components/responses/Error404" }
+        "409": { $ref: "#/components/responses/Error409" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+    get:
+      tags: [Projects]
+      summary: List projects
+      operationId: listProjects
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Sort"
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: Projects list
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ListProjectsEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v1/projects/{project_id}/workspaces:
+    post:
+      tags: [Projects]
+      summary: Create a workspace within a project
+      description: >
+        MUST create canonical state shell:
+        canonical/projects/{project_id}/workspaces/{workspace_id}/state/current_state.json
+      operationId: createWorkspace
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateWorkspaceRequest" }
+      responses:
+        "200":
+          description: Workspace created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreateWorkspaceEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "404": { $ref: "#/components/responses/Error404" }
+        "409": { $ref: "#/components/responses/Error409" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v1/policies:
+    post:
+      tags: [Policies]
+      summary: Create or update a policy (stored as file; digest computed server-side)
+      operationId: upsertPolicy
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpsertPolicyRequest" }
+      responses:
+        "200":
+          description: Policy stored
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UpsertPolicyEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+    get:
+      tags: [Policies]
+      summary: List policies (v2.0 MUST)
+      operationId: listPolicies
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Sort"
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: Policies list
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ListPoliciesEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v1/policies/{policy_id}:
+    get:
+      tags: [Policies]
+      summary: Get a policy by id
+      operationId: getPolicy
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/PolicyId"
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: Policy
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GetPolicyEnvelope" }
+        "404": { $ref: "#/components/responses/Error404" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v1/sources:
+    post:
+      tags: [Sources]
+      summary: Add a source (freeze raw copy). v1 ingest-supported: file/text/chat. register-only: url/pdf.
+      operationId: addSource
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AddSourceRequest" }
+      responses:
+        "200":
+          description: Source registered
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AddSourceEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "409": { $ref: "#/components/responses/Error409" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+    get:
+      tags: [Sources]
+      summary: List sources
+      operationId: listSources
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdQuery"
+        - $ref: "#/components/parameters/WorkspaceIdQuery"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Sort"
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: Sources list
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ListSourcesEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v1/sources/{source_id}/ingest:
+    post:
+      tags: [Sources]
+      summary: Ingest a source into evidence chunks + lex index
+      operationId: ingestSource
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/SourceId"
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/IngestSourceRequest" }
+      responses:
+        "200":
+          description: Ingest completed (sync) or enqueued (async)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IngestSourceEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "404": { $ref: "#/components/responses/Error404" }
+        "501":
+          description: Not enabled for this source type in v1.0 (url/pdf)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v1/chunks:
+    get:
+      tags: [Sources]
+      summary: List evidence chunks
+      operationId: listChunks
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdQuery"
+        - $ref: "#/components/parameters/WorkspaceIdQuery"
+        - $ref: "#/components/parameters/SourceIdQuery"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Sort"
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: Chunks list
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ListChunksEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v1/search:
+    post:
+      tags: [Retrieval]
+      summary: Search objects. mode=vector MUST return NotEnabled if vector_search=false. mode=hybrid may degrade to lex-only.
+      operationId: search
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SearchRequest" }
+      responses:
+        "200":
+          description: Search results (including hybrid degrade)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SearchEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "501":
+          description: Not enabled (mode=vector but vector_search=false)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v1/memorize:
+    post:
+      tags: [Governance]
+      summary: Memorize pipeline (extract->match->decide->commit). v1 uses rules extractor by default; llm extractor optional.
+      operationId: memorize
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MemorizeRequest" }
+      responses:
+        "200":
+          description: Memorize result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MemorizeEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "404": { $ref: "#/components/responses/Error404" }
+        "409": { $ref: "#/components/responses/Error409" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v1/runs/{run_id}:
+    get:
+      tags: [Governance]
+      summary: Get a run record (audit)
+      operationId: getRun
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: Run record
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GetRunEnvelope" }
+        "404": { $ref: "#/components/responses/Error404" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v1/runs/{run_id}/decisions:
+    get:
+      tags: [Governance]
+      summary: List decisions for a run
+      operationId: listDecisions
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Sort"
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: Decisions list
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ListDecisionsEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "404": { $ref: "#/components/responses/Error404" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v1/contextpacks:
+    post:
+      tags: [Context]
+      summary: Build a ContextPack with budget + selection/trim report + digest. v2 adds cache_refs in report when used.
+      operationId: buildContextPack
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BuildContextPackRequest" }
+      responses:
+        "200":
+          description: ContextPack created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BuildContextPackEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "404": { $ref: "#/components/responses/Error404" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v1/changesets:
+    get:
+      tags: [ChangeSets]
+      summary: List changesets
+      operationId: listChangeSets
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdQuery"
+        - $ref: "#/components/parameters/WorkspaceIdQuery"
+        - $ref: "#/components/parameters/ChangeSetStatusQuery"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Sort"
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: Changesets list
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ListChangeSetsEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+    post:
+      tags: [ChangeSets]
+      summary: (Local-only) Create a draft changeset with file+db ops for apply/undo acceptance
+      operationId: createDraftChangeSet
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateDraftChangeSetRequest" }
+      responses:
+        "200":
+          description: Draft created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreateDraftChangeSetEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "404": { $ref: "#/components/responses/Error404" }
+        "409": { $ref: "#/components/responses/Error409" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v1/changesets/{changeset_id}/apply:
+    post:
+      tags: [ChangeSets]
+      summary: Apply a changeset (file+db quasi-atomic)
+      operationId: applyChangeSet
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/ChangeSetId"
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: Applied
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApplyChangeSetEnvelope" }
+        "404": { $ref: "#/components/responses/Error404" }
+        "409": { $ref: "#/components/responses/Error409" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v1/projects/{project_id}/workspaces/{workspace_id}/undo_last:
+    post:
+      tags: [ChangeSets]
+      summary: Undo last applied changeset in a workspace
+      operationId: undoLastChangeSet
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/WorkspaceId"
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: Undone
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UndoLastChangeSetEnvelope" }
+        "404": { $ref: "#/components/responses/Error404" }
+        "409": { $ref: "#/components/responses/Error409" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v1/capsules/export:
+    post:
+      tags: [Capsules]
+      summary: Export a capsule (v2 supports format_version=v2_capsule)
+      operationId: exportCapsule
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ExportCapsuleRequest" }
+      responses:
+        "200":
+          description: Exported
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExportCapsuleEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "404": { $ref: "#/components/responses/Error404" }
+        "409": { $ref: "#/components/responses/Error409" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v1/capsules/import:
+    post:
+      tags: [Capsules]
+      summary: Import a capsule
+      operationId: importCapsule
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ImportCapsuleRequest" }
+      responses:
+        "200":
+          description: Imported
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ImportCapsuleEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "409": { $ref: "#/components/responses/Error409" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v1/evaluations/search:
+    post:
+      tags: [Evaluations]
+      summary: Evaluate search quality on a configured benchmark set
+      operationId: evalSearch
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EvalSearchRequest" }
+      responses:
+        "200":
+          description: Search evaluation metrics
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EvalSearchEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v1/evaluations/contextpack:
+    post:
+      tags: [Evaluations]
+      summary: Evaluate contextpack quality (coverage/noise) on a configured benchmark set
+      operationId: evalContextPack
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EvalContextPackRequest" }
+      responses:
+        "200":
+          description: ContextPack evaluation metrics
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EvalContextPackEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v1/evaluations/write_quality:
+    post:
+      tags: [Evaluations]
+      summary: Evaluate memorize/write quality (duplicate/conflict/no-evidence rates)
+      operationId: evalWriteQuality
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EvalWriteQualityRequest" }
+      responses:
+        "200":
+          description: Write quality evaluation metrics
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EvalWriteQualityEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v2/cache_artifacts:
+    post:
+      tags: [Cache]
+      summary: Create a cache artifact (kv/prefix) from stable context inputs
+      operationId: createCacheArtifact
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateCacheArtifactRequest" }
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreateCacheArtifactEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "404": { $ref: "#/components/responses/Error404" }
+        "409": { $ref: "#/components/responses/Error409" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+    get:
+      tags: [Cache]
+      summary: List cache artifacts
+      operationId: listCacheArtifacts
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectIdQuery"
+        - $ref: "#/components/parameters/WorkspaceIdQuery"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Sort"
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: List
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ListCacheArtifactsEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v2/cache_artifacts/{artifact_id}:
+    get:
+      tags: [Cache]
+      summary: Get a cache artifact
+      operationId: getCacheArtifact
+      security: []
+      parameters:
+        - name: artifact_id
+          in: path
+          required: true
+          schema: { type: string, minLength: 1 }
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: Artifact
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GetCacheArtifactEnvelope" }
+        "404": { $ref: "#/components/responses/Error404" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+    delete:
+      tags: [Cache]
+      summary: Delete (or invalidate) a cache artifact
+      operationId: deleteCacheArtifact
+      security: []
+      parameters:
+        - name: artifact_id
+          in: path
+          required: true
+          schema: { type: string, minLength: 1 }
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: Deleted/Invalidated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeleteCacheArtifactEnvelope" }
+        "404": { $ref: "#/components/responses/Error404" }
+        "409": { $ref: "#/components/responses/Error409" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v2/replay:
+    post:
+      tags: [Replay]
+      summary: Build a replay snapshot at a run_id or timestamp (items/cards/contextpacks/cache refs)
+      operationId: createReplaySnapshot
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateReplaySnapshotRequest" }
+      responses:
+        "200":
+          description: Snapshot created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreateReplaySnapshotEnvelope" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "404": { $ref: "#/components/responses/Error404" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+  /v2/replay/{snapshot_id}:
+    get:
+      tags: [Replay]
+      summary: Get a replay snapshot
+      operationId: getReplaySnapshot
+      security: []
+      parameters:
+        - name: snapshot_id
+          in: path
+          required: true
+          schema: { type: string, minLength: 1 }
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: Snapshot
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GetReplaySnapshotEnvelope" }
+        "404": { $ref: "#/components/responses/Error404" }
+        "500": { $ref: "#/components/responses/Error500" }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: Bearer
+
+  parameters:
+    XRequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      schema: { type: string, minLength: 1, maxLength: 128 }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string, minLength: 1, maxLength: 128 }
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      schema: { type: [string, "null"] }
+    Sort:
+      name: sort
+      in: query
+      required: false
+      schema: { type: string, default: "created_at:desc" }
+    ProjectId:
+      name: project_id
+      in: path
+      required: true
+      schema: { type: string, minLength: 1 }
+    WorkspaceId:
+      name: workspace_id
+      in: path
+      required: true
+      schema: { type: string, minLength: 1 }
+    PolicyId:
+      name: policy_id
+      in: path
+      required: true
+      schema: { type: string, minLength: 1 }
+    SourceId:
+      name: source_id
+      in: path
+      required: true
+      schema: { type: string, minLength: 1 }
+    RunId:
+      name: run_id
+      in: path
+      required: true
+      schema: { type: string, minLength: 1 }
+    ChangeSetId:
+      name: changeset_id
+      in: path
+      required: true
+      schema: { type: string, minLength: 1 }
+    ProjectIdQuery:
+      name: project_id
+      in: query
+      required: true
+      schema: { type: string, minLength: 1 }
+    WorkspaceIdQuery:
+      name: workspace_id
+      in: query
+      required: true
+      schema: { type: string, minLength: 1 }
+    SourceIdQuery:
+      name: source_id
+      in: query
+      required: false
+      schema: { type: string }
+    ChangeSetStatusQuery:
+      name: status
+      in: query
+      required: false
+      schema:
+        type: string
+        enum: [draft, approved, applied, rejected, undone]
+
+  responses:
+    Error400:
+      description: Bad Request
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    Error404:
+      description: Not Found
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    Error409:
+      description: Conflict
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    Error500:
+      description: Internal Server Error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+
+  schemas:
+    Meta:
+      type: object
+      additionalProperties: false
+      properties:
+        idempotency_replayed: { type: boolean, default: false }
+      required: [idempotency_replayed]
+
+    EnvelopeBase:
+      type: object
+      additionalProperties: false
+      properties:
+        request_id: { type: string }
+        meta: { $ref: "#/components/schemas/Meta" }
+        data:
+          type: object
+          additionalProperties: true
+        error:
+          anyOf:
+            - $ref: "#/components/schemas/ErrorObject"
+            - type: object
+              maxProperties: 0
+      required: [request_id, data, error]
+
+    ErrorObject:
+      type: object
+      additionalProperties: false
+      properties:
+        code: { type: string }
+        message: { type: string }
+        details:
+          type: object
+          additionalProperties: true
+        retryable: { type: boolean }
+      required: [code, message, details, retryable]
+
+    ErrorEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            error: { $ref: "#/components/schemas/ErrorObject" }
+          required: [error]
+
+    HealthEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                status: { type: string, enum: [ok] }
+                version: { type: string }
+                db:
+                  type: object
+                  additionalProperties: true
+                storage:
+                  type: object
+                  additionalProperties: true
+              required: [status, version, db, storage]
+          required: [data]
+
+    CapabilitiesEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                version: { type: string }
+                local_mode: { type: boolean }
+                features:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    sources:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        ingest_supported_types:
+                          type: array
+                          items: { type: string }
+                        register_only_types:
+                          type: array
+                          items: { type: string }
+                      required: [ingest_supported_types, register_only_types]
+                    lex_fts5: { type: boolean }
+                    vector_search: { type: boolean }
+                    hybrid_search: { type: boolean }
+                    llm_extractor: { type: boolean }
+                    rules_extractor: { type: boolean }
+                    graph:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        tables: { type: boolean }
+                        enabled: { type: boolean }
+                      required: [tables, enabled]
+                    temporal:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        fields: { type: boolean }
+                        enabled: { type: boolean }
+                      required: [fields, enabled]
+                    scheduler:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        enabled: { type: boolean }
+                      required: [enabled]
+                    metrics:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        enabled: { type: boolean }
+                      required: [enabled]
+                    activation_cache:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        enabled: { type: boolean }
+                      required: [enabled]
+                    capsule:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        format_versions:
+                          type: array
+                          items: { type: string, enum: [v1_zip, v2_capsule] }
+                      required: [format_versions]
+                  required:
+                    [sources, lex_fts5, vector_search, hybrid_search, llm_extractor, rules_extractor,
+                     graph, temporal, scheduler, metrics, activation_cache, capsule]
+              required: [version, local_mode, features]
+          required: [data]
+
+    Histogram:
+      type: object
+      additionalProperties: false
+      properties:
+        p50: { type: number }
+        p95: { type: number }
+        p99: { type: number }
+        count: { type: integer }
+      required: [p50, p95, p99, count]
+
+    MetricsEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                counters:
+                  type: object
+                  additionalProperties: { type: number }
+                gauges:
+                  type: object
+                  additionalProperties: { type: number }
+                histograms:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    search_latency_ms: { $ref: "#/components/schemas/Histogram" }
+                    contextpack_latency_ms: { $ref: "#/components/schemas/Histogram" }
+                    cache_build_latency_ms: { $ref: "#/components/schemas/Histogram" }
+                  required: [search_latency_ms, contextpack_latency_ms, cache_build_latency_ms]
+              required: [counters, gauges, histograms]
+          required: [data]
+
+    Page:
+      type: object
+      additionalProperties: false
+      properties:
+        limit: { type: integer }
+        cursor: { type: [string, "null"] }
+        next_cursor: { type: [string, "null"] }
+        has_more: { type: boolean }
+      required: [limit, cursor, next_cursor, has_more]
+
+    CreateProjectRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        domain: { type: string, enum: [general, novel, coding] }
+        default_policy_id: { type: string, minLength: 1 }
+      required: [name, domain, default_policy_id]
+
+    CreateProjectEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                project_id: { type: string }
+                created_at: { type: integer }
+              required: [project_id, created_at]
+          required: [data]
+
+    Project:
+      type: object
+      additionalProperties: false
+      properties:
+        project_id: { type: string }
+        name: { type: string }
+        domain: { type: string, enum: [general, novel, coding] }
+        default_policy_id: { type: string }
+        created_at: { type: integer }
+      required: [project_id, name, domain, default_policy_id, created_at]
+
+    ListProjectsEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                items: { type: array, items: { $ref: "#/components/schemas/Project" } }
+                page: { $ref: "#/components/schemas/Page" }
+              required: [items, page]
+          required: [data]
+
+    CreateWorkspaceRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        mode: { type: string, enum: [interactive, batch] }
+        branch_label: { type: [string, "null"] }
+        default_policy_id: { type: string, minLength: 1 }
+      required: [name, mode, default_policy_id]
+
+    CreateWorkspaceEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                workspace_id: { type: string }
+              required: [workspace_id]
+          required: [data]
+
+    UpsertPolicyRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        policy_id: { type: string, minLength: 1 }
+        version: { type: string, minLength: 1 }
+        content: { type: object, additionalProperties: true }
+      required: [policy_id, version, content]
+
+    UpsertPolicyEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                policy_id: { type: string }
+                policy_digest: { type: string }
+              required: [policy_id, policy_digest]
+          required: [data]
+
+    Policy:
+      type: object
+      additionalProperties: false
+      properties:
+        policy_id: { type: string }
+        version: { type: string }
+        policy_digest: { type: string }
+        content: { type: object, additionalProperties: true }
+      required: [policy_id, version, policy_digest, content]
+
+    GetPolicyEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data: { $ref: "#/components/schemas/Policy" }
+          required: [data]
+
+    ListPoliciesEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                items: { type: array, items: { $ref: "#/components/schemas/Policy" } }
+                page: { $ref: "#/components/schemas/Page" }
+              required: [items, page]
+          required: [data]
+
+    SourceType:
+      type: string
+      enum: [file, text, chat, url, pdf]
+
+    AddSourceRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        project_id: { type: string, minLength: 1 }
+        workspace_id: { type: string, minLength: 1 }
+        type: { $ref: "#/components/schemas/SourceType" }
+        uri: { type: string, minLength: 1 }
+        title: { type: [string, "null"] }
+        content_text: { type: [string, "null"] }
+        chat_messages:
+          type: [array, "null"]
+          items: { type: object, additionalProperties: true }
+      required: [project_id, workspace_id, type, uri]
+
+    AddSourceEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                source_id: { type: string }
+                content_hash: { type: string }
+                norm_status: { type: string, enum: [pending, ready, failed] }
+              required: [source_id, content_hash, norm_status]
+          required: [data]
+
+    Source:
+      type: object
+      additionalProperties: false
+      properties:
+        source_id: { type: string }
+        project_id: { type: string }
+        workspace_id: { type: string }
+        type: { $ref: "#/components/schemas/SourceType" }
+        uri: { type: string }
+        title: { type: [string, "null"] }
+        captured_at: { type: integer }
+        content_hash: { type: string }
+        norm_status: { type: string, enum: [pending, ready, failed] }
+      required: [source_id, project_id, workspace_id, type, uri, captured_at, content_hash, norm_status]
+
+    ListSourcesEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                items: { type: array, items: { $ref: "#/components/schemas/Source" } }
+                page: { $ref: "#/components/schemas/Page" }
+              required: [items, page]
+          required: [data]
+
+    IngestSourceRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        options:
+          type: object
+          additionalProperties: true
+          properties:
+            max_chars: { type: integer, minimum: 100, maximum: 20000, default: 2400 }
+            overlap_chars: { type: integer, minimum: 0, maximum: 5000, default: 200 }
+            language_hint: { type: string, default: "auto" }
+        async: { type: boolean, default: false }
+      required: [options, async]
+
+    IngestSourceEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                run_id: { type: [string, "null"] }
+                job_id: { type: [string, "null"] }
+                status: { type: string, enum: [queued, succeeded, failed] }
+                chunks_created: { type: [integer, "null"] }
+              required: [status]
+          required: [data]
+
+    Locator:
+      type: object
+      additionalProperties: true
+
+    SourceRef:
+      type: object
+      additionalProperties: false
+      properties:
+        source_id: { type: string }
+        chunk_id: { type: string }
+        locator: { $ref: "#/components/schemas/Locator" }
+      required: [source_id, chunk_id, locator]
+
+    Chunk:
+      type: object
+      additionalProperties: false
+      properties:
+        chunk_id: { type: string }
+        source_id: { type: string }
+        ordinal: { type: integer }
+        token_estimate: { type: integer }
+        locator: { $ref: "#/components/schemas/Locator" }
+        trust_level: { type: string, enum: [untrusted, user, system] }
+      required: [chunk_id, source_id, ordinal, token_estimate, locator, trust_level]
+
+    ListChunksEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                items: { type: array, items: { $ref: "#/components/schemas/Chunk" } }
+                page: { $ref: "#/components/schemas/Page" }
+              required: [items, page]
+          required: [data]
+
+    SearchMode:
+      type: string
+      enum: [lex, vector, hybrid, deep]
+
+    SearchRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        project_id: { type: string }
+        workspace_id: { type: string }
+        query: { type: string, minLength: 1 }
+        filters:
+          type: object
+          additionalProperties: false
+          properties:
+            object_types:
+              type: array
+              items: { type: string, enum: [chunk, item, card, item_version, card_version, entity, edge, temporal_event] }
+            kinds: { type: array, items: { type: string } }
+            scope: { type: [string, "null"] }
+            time:
+              type: [object, "null"]
+              additionalProperties: false
+              properties:
+                from: { type: [string, "null"] }
+                to: { type: [string, "null"] }
+          required: [object_types, kinds, scope, time]
+        options:
+          type: object
+          additionalProperties: false
+          properties:
+            mode: { $ref: "#/components/schemas/SearchMode" }
+            top_k: { type: integer, minimum: 1, maximum: 200, default: 20 }
+            include_debug: { type: boolean, default: false }
+          required: [mode, top_k, include_debug]
+      required: [project_id, workspace_id, query, filters, options]
+
+    SearchEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                run_id: { type: string }
+                results:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      object:
+                        type: object
+                        additionalProperties: false
+                        properties:
+                          type: { type: string, enum: [chunk, item, card, item_version, card_version, entity, edge, temporal_event] }
+                          id: { type: string }
+                        required: [type, id]
+                      score:
+                        type: object
+                        additionalProperties: false
+                        properties:
+                          lex: { type: number }
+                          vec: { type: number }
+                          rerank: { type: number }
+                          final: { type: number }
+                        required: [lex, vec, rerank, final]
+                      source_refs: { type: array, items: { $ref: "#/components/schemas/SourceRef" } }
+                      snippet: { type: string }
+                      origin: { type: string }
+                    required: [object, score, source_refs, snippet, origin]
+                debug:
+                  type: [object, "null"]
+                  additionalProperties: true
+              required: [run_id, results, debug]
+          required: [data]
+
+    MemorizeRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        project_id: { type: string }
+        workspace_id: { type: string }
+        inputs:
+          type: object
+          additionalProperties: false
+          properties:
+            source_ids: { type: array, items: { type: string } }
+            chunk_ids: { type: array, items: { type: string } }
+            messages: { type: array, items: { type: object, additionalProperties: true } }
+          required: [source_ids, chunk_ids, messages]
+        policy_id: { type: string }
+        dry_run: { type: boolean, default: true }
+        async: { type: boolean, default: false }
+      required: [project_id, workspace_id, inputs, policy_id, dry_run, async]
+
+    MemorizeEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                run_id: { type: string }
+                status: { type: string, enum: [succeeded, failed] }
+                decisions:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      candidate:
+                        type: object
+                        additionalProperties: false
+                        properties:
+                          type: { type: string, enum: [item, card, entity, edge, temporal_event] }
+                          stable_key: { type: string }
+                        required: [type, stable_key]
+                      decision: { type: string, enum: [add, update, delete, noop] }
+                      risk_level: { type: string, enum: [low, normal, high, critical] }
+                      requires_approval: { type: boolean }
+                      evidence_refs:
+                        type: array
+                        items:
+                          type: object
+                          additionalProperties: false
+                          properties:
+                            chunk_id: { type: string }
+                            weight: { type: number }
+                          required: [chunk_id, weight]
+                      conflicts:
+                        type: array
+                        items:
+                          type: object
+                          additionalProperties: false
+                          properties:
+                            code: { type: string }
+                            detail: { type: string }
+                          required: [code, detail]
+                      target_ids: { type: array, items: { type: string } }
+                      result_refs: { type: array, items: { type: string } }
+                      reason: { type: string }
+                    required: [candidate, decision, risk_level, requires_approval, evidence_refs, conflicts, reason]
+                changeset_id: { type: [string, "null"] }
+              required: [run_id, status, decisions, changeset_id]
+          required: [data]
+
+    GetRunEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data: { type: object, additionalProperties: true }
+          required: [data]
+
+    ListDecisionsEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                items: { type: array, items: { type: object, additionalProperties: true } }
+                page: { $ref: "#/components/schemas/Page" }
+              required: [items, page]
+          required: [data]
+
+    BuildContextPackRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        project_id: { type: string }
+        workspace_id: { type: string }
+        task:
+          type: object
+          additionalProperties: false
+          properties:
+            mode: { type: string, enum: [general, novel, coding] }
+            instruction: { type: string }
+            constraints: { type: array, items: { type: string } }
+            tooling_needed: { type: boolean }
+          required: [mode, instruction, constraints, tooling_needed]
+        query: { type: string }
+        policy_id: { type: string }
+        budget:
+          type: object
+          additionalProperties: false
+          properties:
+            max_tokens: { type: integer, minimum: 256 }
+          required: [max_tokens]
+        options:
+          type: object
+          additionalProperties: false
+          properties:
+            deep_retrieve:
+              type: object
+              additionalProperties: false
+              properties:
+                enabled: { type: boolean }
+                max_rounds: { type: integer, minimum: 1, maximum: 5, default: 2 }
+              required: [enabled]
+            graph_expand:
+              type: object
+              additionalProperties: false
+              properties:
+                enabled: { type: boolean }
+                hops: { type: integer, minimum: 1, maximum: 2, default: 1 }
+              required: [enabled]
+          required: [deep_retrieve, graph_expand]
+      required: [project_id, workspace_id, task, query, policy_id, budget, options]
+
+    BuildContextPackEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                run_id: { type: string }
+                contextpack_id: { type: string }
+                digest: { type: string }
+                pack: { type: object, additionalProperties: true }
+                report:
+                  type: object
+                  additionalProperties: true
+                  description: >
+                    MUST include budget/selected/trimmed/policy_digest.
+                    v2: when cache used, MUST include cache_refs[].
+              required: [run_id, contextpack_id, digest, pack, report]
+          required: [data]
+
+    CreateDraftChangeSetRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        project_id: { type: string }
+        workspace_id: { type: string }
+        summary: { type: string, minLength: 1 }
+        diff: { type: object, additionalProperties: true }
+      required: [project_id, workspace_id, summary, diff]
+
+    CreateDraftChangeSetEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                changeset_id: { type: string }
+                status: { type: string, enum: [draft] }
+              required: [changeset_id, status]
+          required: [data]
+
+    ListChangeSetsEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data: { type: object, additionalProperties: true }
+          required: [data]
+
+    ApplyChangeSetEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data: { type: object, additionalProperties: true }
+          required: [data]
+
+    UndoLastChangeSetEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data: { type: object, additionalProperties: true }
+          required: [data]
+
+    CapsuleFormatVersion:
+      type: string
+      enum: [v1_zip, v2_capsule]
+
+    ExportCapsuleRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        project_id: { type: string }
+        workspace_id: { type: string }
+        include: { type: object, additionalProperties: true }
+        security: { type: object, additionalProperties: true }
+        format_version: { $ref: "#/components/schemas/CapsuleFormatVersion" }
+      required: [project_id, workspace_id, include, security]
+
+    ExportCapsuleEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                run_id: { type: string }
+                capsule_path: { type: string }
+                manifest_digest: { type: string }
+              required: [run_id, capsule_path, manifest_digest]
+          required: [data]
+
+    ImportCapsuleRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        capsule_path: { type: string }
+        conflict_policy: { type: string, enum: [rename, reject, merge] }
+        security: { type: object, additionalProperties: true }
+      required: [capsule_path, conflict_policy, security]
+
+    ImportCapsuleEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data: { type: object, additionalProperties: true }
+          required: [data]
+
+    EvalSearchRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        project_id: { type: string }
+        workspace_id: { type: string }
+        k: { type: integer, minimum: 1, maximum: 100, default: 10 }
+      required: [project_id, workspace_id, k]
+
+    EvalSearchEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                recall_at_10: { type: number }
+                mrr_at_10: { type: number }
+                ndcg_at_10: { type: number }
+              required: [recall_at_10, mrr_at_10, ndcg_at_10]
+          required: [data]
+
+    EvalContextPackRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        project_id: { type: string }
+        workspace_id: { type: string }
+      required: [project_id, workspace_id]
+
+    EvalContextPackEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                constraint_coverage: { type: number }
+                noise_ratio: { type: number }
+                never_trim_untrusted_ratio: { type: number }
+              required: [constraint_coverage, noise_ratio, never_trim_untrusted_ratio]
+          required: [data]
+
+    EvalWriteQualityRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        project_id: { type: string }
+        workspace_id: { type: string }
+      required: [project_id, workspace_id]
+
+    EvalWriteQualityEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                duplicate_rate: { type: number }
+                conflict_unapproved: { type: integer }
+                no_evidence_rate: { type: number }
+              required: [duplicate_rate, conflict_unapproved, no_evidence_rate]
+          required: [data]
+
+    CacheType:
+      type: string
+      enum: [kv_cache, prefix_cache]
+
+    CacheStatus:
+      type: string
+      enum: [active, superseded, invalidated, deleted]
+
+    CreateCacheArtifactRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        project_id: { type: string }
+        workspace_id: { type: string }
+        model_id: { type: string }
+        cache_type: { $ref: "#/components/schemas/CacheType" }
+        basis:
+          type: object
+          additionalProperties: false
+          properties:
+            kind: { type: string, enum: [contextpack_digest, canonical_digest, policy_digest] }
+            value: { type: string }
+          required: [kind, value]
+        ttl_seconds: { type: [integer, "null"] }
+        invalidation_policy: { type: object, additionalProperties: true }
+      required: [project_id, workspace_id, model_id, cache_type, basis, invalidation_policy]
+
+    CacheArtifact:
+      type: object
+      additionalProperties: false
+      properties:
+        artifact_id: { type: string }
+        project_id: { type: string }
+        workspace_id: { type: string }
+        model_id: { type: string }
+        cache_type: { $ref: "#/components/schemas/CacheType" }
+        status: { $ref: "#/components/schemas/CacheStatus" }
+        inputs_digest: { type: string }
+        policy_digest: { type: string }
+        canonical_digest: { type: [string, "null"] }
+        created_run_id: { type: string }
+        created_at: { type: integer }
+        ttl_seconds: { type: [integer, "null"] }
+        storage_backend: { type: string, enum: [file, sqlite_blob] }
+        storage_ref: { type: string }
+        size_bytes: { type: integer }
+        token_savings_est: { type: [integer, "null"] }
+      required:
+        [artifact_id, project_id, workspace_id, model_id, cache_type, status, inputs_digest, policy_digest,
+         created_run_id, created_at, storage_backend, storage_ref, size_bytes, token_savings_est]
+
+    CreateCacheArtifactEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                run_id: { type: string }
+                artifact: { $ref: "#/components/schemas/CacheArtifact" }
+              required: [run_id, artifact]
+          required: [data]
+
+    ListCacheArtifactsEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                items: { type: array, items: { $ref: "#/components/schemas/CacheArtifact" } }
+                page: { $ref: "#/components/schemas/Page" }
+              required: [items, page]
+          required: [data]
+
+    GetCacheArtifactEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data: { $ref: "#/components/schemas/CacheArtifact" }
+          required: [data]
+
+    DeleteCacheArtifactEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                artifact_id: { type: string }
+                status: { $ref: "#/components/schemas/CacheStatus" }
+              required: [artifact_id, status]
+          required: [data]
+
+    CreateReplaySnapshotRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        project_id: { type: string }
+        workspace_id: { type: string }
+        basis:
+          type: object
+          additionalProperties: false
+          properties:
+            type: { type: string, enum: [run_id, timestamp_ms] }
+            value: { type: string }
+          required: [type, value]
+        include:
+          type: object
+          additionalProperties: false
+          properties:
+            items: { type: boolean, default: true }
+            cards: { type: boolean, default: true }
+            contextpacks: { type: boolean, default: true }
+            cache_refs: { type: boolean, default: true }
+          required: [items, cards, contextpacks, cache_refs]
+      required: [project_id, workspace_id, basis, include]
+
+    ReplaySnapshot:
+      type: object
+      additionalProperties: false
+      properties:
+        snapshot_id: { type: string }
+        project_id: { type: string }
+        workspace_id: { type: string }
+        basis: { type: object, additionalProperties: true }
+        resolved_run_id: { type: [string, "null"] }
+        outputs: { type: object, additionalProperties: true }
+        digest: { type: string }
+        created_at: { type: integer }
+      required: [snapshot_id, project_id, workspace_id, basis, resolved_run_id, outputs, digest, created_at]
+
+    CreateReplaySnapshotEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                run_id: { type: string }
+                snapshot: { $ref: "#/components/schemas/ReplaySnapshot" }
+              required: [run_id, snapshot]
+          required: [data]
+
+    GetReplaySnapshotEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/EnvelopeBase"
+        - type: object
+          additionalProperties: false
+          properties:
+            data: { $ref: "#/components/schemas/ReplaySnapshot" }
+          required: [data]

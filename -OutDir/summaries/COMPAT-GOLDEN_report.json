@@ -1,0 +1,1 @@
+﻿{"suite":"COMPAT-GOLDEN","ts":"2026-01-18T20:18:52.6330732+08:00","results":[{"test_id":"COMPAT-CAPS","status":"FAIL","note":"HTTP 0"},{"test_id":"COMPAT-METRICS","status":"FAIL","note":"HTTP 0"}],"passed":false}

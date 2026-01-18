@@ -129,14 +129,24 @@ For a repeated call with the same tuple and same payload, server **MUST** return
 ```json
 {
   "data": {
+    "version": "string",
+    "local_mode": true,
     "features": {
+      "sources": {
+        "ingest_supported_types": ["text"],
+        "register_only_types": []
+      },
+      "lex_fts5": true,
       "vector_search": false,
       "hybrid_search": true,
-      "graph": false,
-      "temporal": false,
-      "scheduler": false,
-      "metrics": true,
-      "activation_cache": false
+      "llm_extractor": false,
+      "rules_extractor": true,
+      "graph": { "tables": false, "enabled": false },
+      "temporal": { "fields": false, "enabled": false },
+      "scheduler": { "enabled": false },
+      "metrics": { "enabled": true },
+      "activation_cache": { "enabled": false },
+      "capsule": { "format_versions": ["v1_zip"] }
     }
   }
 }

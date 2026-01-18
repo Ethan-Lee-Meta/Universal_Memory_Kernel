@@ -25,7 +25,7 @@ Rules:
   - strict gate runner requires: --base-url --umk-root --out-dir
   - evidence must be portable and auditable
 - decision:
-  - evidence root is artifacts/gate_runs/<run_ts>/
+  - evidence root is out/<run_ts>/
   - wrapper must create logs/ and screenshots/ under out-dir
 - requirement refs:
   - 00_Requirements/07_UMK_Acceptance_Gate_Spec_SSOT_Aligned.md
@@ -47,7 +47,7 @@ Rules:
 - requirement refs:
   - 00_Requirements/07_UMK_Acceptance_Gate_Spec_SSOT_Aligned.md
 - consequences:
-  - docs/acceptance-spec.md requires evidence: artifacts/gate_runs/<run_ts>/
+  - docs/acceptance-spec.md requires evidence: out/<run_ts>/
   - docs/progress.md must include run logbook entries
 
 ---

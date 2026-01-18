@@ -1,10 +1,16 @@
-.umk_root/
-artifacts/gate_runs/
 .venv/
 __pycache__/
 *.pyc
-.env
-.env.local
-node_modules/
-.agent/
-.gemini/
+artifacts/
+*.sqlite3
+*.log
+
+# Build/Test Artifacts
+out/
+umk_data/
+body.json
+*.diff
+*.patch
+
+# Temp Scripts (optional, but good to keep repo clean)
+repro_*.ps1

@@ -1,0 +1,931 @@
+Batch-0（P0）Gate Suite “跑得准 + 留证对齐”
+Commit B0-01：统一证据目录契约为 out/<run_ts>/…（Runner + Bash wrappers + gate-all.ps1）
+
+Message
+gate: align out-dir contract to out/<run_ts> with responses/fs/db/tmp/logs
+
+改动点
+
+scripts/gate/runners/umk_gate_runner_strict.py
+
+修改默认 out dir：
+
+现状：default_out_dir = Path("artifacts") / "gate_runs" / run_ts
+
+改为：default_out_dir = Path("out") / run_ts
+
+子目录对齐 08：
+
+现状：responses_dir = out_dir / "responses", proofs_dir = out_dir / "proofs"
+
+改为：创建并使用
+
+responses/
+
+fs/
+
+db/
+
+tmp/
+
+logs/
+
+临时兼容（可选，但建议）：仍创建 proofs/，但不再写入（或写入一个 proofs/README.txt 指向新目录）。
+
+将当前所有 proofs_dir / *.json 迁移：
+
+memorize_policy_digest.json → db/memorize_policy_digest.json
+
+changeset_<id>_proof.json → db/changeset_<id>_proof.json
+
+cache_<id>_status.json → db/cache_<id>_status.json
+
+eval_results.json → db/eval_results.json
+
+capsule_manifest_digest.json / capsule_conflict.json → fs/…（文件相关）
+
+scripts/gate/gate_*.sh（你上传的 gate_smoke.sh/gate_security.sh/...）
+
+修改默认 OUT_DIR：
+
+现状：OUT_DIR="${OUT_DIR:-out/${RUN_TS}}"
+
+改为：OUT_DIR="${OUT_DIR:-out/${RUN_TS}}"
+
+修改 BASE_URL 默认值（避免 8787/7000 不一致导致误失败）：
+
+建议：BASE_URL="${BASE_URL:-${UMK_BASE_URL:-http://127.0.0.1:7000}}"
+
+gate-all.ps1
+
+修改默认 OutDir：
+
+现状：artifacts\gate_runs\<ts>
+
+改为：out\<ts>
+
+创建目录：除 responses/logs/summaries 外，增加 fs/db/tmp：
+
+Ensure-Dir (Join-Path $OutDir "fs")
+
+Ensure-Dir (Join-Path $OutDir "db")
+
+Ensure-Dir (Join-Path $OutDir "tmp")
+
+验证命令
+
+PowerShell：
+
+pwsh ./gate-all.ps1 -BaseUrl http://127.0.0.1:7000 -UmkRoot <UMK_ROOT> -Strict
+
+
+Bash（任选）：
+
+BASE_URL=http://127.0.0.1:7000 OUT_DIR=out/$(date -u +"%Y%m%d_%H%M%SZ") ./scripts/gate/gate_smoke.sh
+
+
+预期证据产物
+
+out/<run_ts>/env.json
+
+out/<run_ts>/gate_report.json
+
+out/<run_ts>/responses/*.json
+
+out/<run_ts>/fs/*
+
+out/<run_ts>/db/*
+
+out/<run_ts>/logs/*
+
+out/<run_ts>/tmp/（可为空）
+
+回滚
+
+git revert <commit>（仅影响测试产物路径，不影响服务端数据）
+
+Commit B0-02：Runner 增加 .http 原文留证（responses/<gate>_<step>.http）
+
+Message
+gate: persist raw http-ish snapshots alongside parsed json
+
+改动点
+
+umk_gate_runner_strict.py
+
+现在 _request() 只返回 (status, payload)，丢失原始 body 字符串。
+
+改造为返回 (status, payload, raw_text)：
+
+成功/HTTPError 都保留 raw_text
+
+record() 除写 <gate>_<step>.json 外，再写 <gate>_<step>.http：
+
+内容最小化即可，例如：
+
+HTTP/1.1 200
+Content-Type: application/json
+
+<raw_text>
+
+
+验证命令
+
+pwsh ./gate-all.ps1 ... -Strict
+
+预期证据
+
+out/<run_ts>/responses/G0_HEALTH_health.http
+
+out/<run_ts>/responses/G1_CAPS_caps.http
+
+…（所有 record 的 step 都应有 .http）
+
+回滚
+
+revert 即可
+
+Commit B0-03：Smoke Gate 纳入 /v1/metrics（Runner 新 gate + gate_smoke.sh 调用）
+
+Message
+gate: add G0_METRICS and include in smoke
+
+改动点
+
+umk_gate_runner_strict.py
+
+新增 gate：
+
+if should_run("G0_METRICS"): → GET ${base}/v1/metrics → record("G0_METRICS","metrics",...) → status!=200 则 FAIL
+
+注意：B0-02 已引入 raw 记录，metrics 同样产出 .json + .http
+
+scripts/gate/gate_smoke.sh
+
+增加 --gate G0_METRICS
+
+3)（可选）scripts/gate/gate_security.sh
+
+目前是 placeholder，暂时也可以加 metrics，至少不落后 smoke。
+
+验证命令
+
+./scripts/gate/gate_smoke.sh
+
+预期证据
+
+out/<run_ts>/responses/G0_METRICS_metrics.json
+
+out/<run_ts>/responses/G0_METRICS_metrics.http
+
+回滚
+
+revert
+
+Commit B0-04：修正 hybrid 降级预期（501→200）并加入 debug.degraded 强断言
+
+Message
+gate: fix hybrid degrade expectations and assert debug locks
+
+改动点
+
+umk_gate_runner_strict.py 的 G7_SEARCH：
+
+修正 search_variants 的 expected_status 逻辑
+
+现状：
+
+if mode in ("vector","hybrid") and not vector_enabled:
+    expected_status = 501
+
+
+改为：
+
+mode=="vector" and not vector_enabled → 501
+
+mode=="hybrid"：
+
+若 hybrid_enabled==True → 200（即便 vector_disabled）
+
+若 hybrid_enabled==False → 不加入 variants（目前逻辑已是如此）
+
+对 hybrid 且 vector_disabled 的响应加入 debug 强断言（Addendum 锁定语义）
+
+新增 helper：
+
+assert_debug(payload, must_exist=True)
+
+assert_degraded(payload, reason_code="VECTOR_DISABLED_FALLBACK_TO_LEX")
+
+在 search_hybrid_degrade 与 search_hybrid_chunk（当 vector_disabled）两处调用：
+
+data.debug.degraded == True
+
+data.debug.mode_effective == "lex"
+
+data.debug.degraded_reasons[].code 包含 VECTOR_DISABLED_FALLBACK_TO_LEX
+
+验证命令
+
+./scripts/gate/gate_retrieval.sh 或 pwsh ./gate-all.ps1 ... -Strict
+
+预期证据
+
+out/<run_ts>/responses/G7_SEARCH_search_hybrid_degrade.json（含 debug）
+
+out/<run_ts>/responses/G7_SEARCH_search_hybrid_chunk.json（含 debug）
+
+回滚
+
+revert
+
+Commit B0-05（CR-Doc）：Addendum §3.2 capabilities shape 对齐 OpenAPI（布尔→嵌套对象）
+
+Message
+docs: align capabilities locked subset with OpenAPI CapabilitiesEnvelope
+
+改动点
+
+UMK_Contract_Lock_Addendum_v1.0.md
+
+替换 §3.2 的 JSON 示例：
+
+现状是：
+
+"features": { "vector_search": false, "hybrid_search": true, "graph": false, ... }
+
+
+改为与 OpenAPI 一致的“嵌套对象 + enabled/tables/fields/format_versions”等结构（你 runner 的 _validate_caps_shape() 已是这种期待）。
+
+这是契约锁变更：建议在 commit message 中标明 CR:，并同步在仓库的 CR 记录里登记。
+
+验证
+
+文档一致性：review + 后续服务端实现与 runner 不再冲突
+
+回滚
+
+revert doc commit（不建议，除非 OpenAPI 同步回退）
+
+后续还需要一个“服务端实现”commit，把 /v1/capabilities 输出从布尔改为 OpenAPI 形状；这个不在你上传文件范围内，但必须纳入同一 CR 的实现清单，否则 runner/gate-all 会持续 FAIL。
+
+Batch-1（P1）G0/G1：DB 基线 + FS Snapshot + Evidence 不可变
+Commit B1-01：新增 G0_DB_BASELINE（WAL/foreign_keys/tables/foreign_key_check）
+
+Message
+gate: add G0_DB_BASELINE pragmas/tables/foreign_key_check evidence
+
+改动点
+
+umk_gate_runner_strict.py
+
+在 G1_CAPS 之后（已拿到 umk_root/db_path）新增 gate G0_DB_BASELINE（默认全跑时会执行）：
+
+若 db 不存在：直接 FAIL（严格模式下 UMK_ROOT 是必填且应有 DB）
+
+输出到：
+
+db/pragmas.json：journal_mode/foreign_keys
+
+db/tables.json：sqlite_master 表名列表
+
+db/foreign_key_check.txt：pragma foreign_key_check 的输出
+
+同时在 responses/ 记录一个结构化 JSON（便于 CI 判定）：
+
+responses/G0_DB_BASELINE_pragmas.json
+
+验证命令
+
+pwsh ./gate-all.ps1 ... -Strict
+
+预期证据
+
+out/<run_ts>/db/pragmas.json
+
+out/<run_ts>/db/tables.json
+
+out/<run_ts>/db/foreign_key_check.txt
+
+回滚
+
+revert
+
+Commit B1-02：workspace canonical 路径初始化验证 + fs/canon_tree.txt + fs/canon_hashes.txt
+
+Message
+gate: snapshot canonical tree+hashes and assert state/current_state.json exists
+
+改动点
+
+umk_gate_runner_strict.py
+
+在 G3_WORKSPACE 成功后：
+
+计算 canonical 根（按 Addendum 锁定路径）：
+
+<UMK_ROOT>/canonical/projects/<project_id>/workspaces/<workspace_id>/
+
+断言至少存在：state/current_state.json
+
+输出：
+
+fs/canon_tree.txt（tree/递归文件列表）
+
+fs/canon_hashes.txt（对关键文件 sha256；最小集至少包含 current_state.json）
+
+注意：如果你担心目录巨大，可先只 hash state/ 子树（后续再扩大）。
+
+验证
+
+pwsh ./gate-all.ps1 ... -Strict
+
+证据
+
+out/<run_ts>/fs/canon_tree.txt
+
+out/<run_ts>/fs/canon_hashes.txt
+
+Commit B1-03：Source 冻结与 manifest/raw 哈希抽检（fs/sources_*）
+
+Message
+gate: verify sources/<source_id>/raw and manifest.json integrity
+
+改动点
+
+umk_gate_runner_strict.py
+
+在 G5_INGEST 后（或 G6_CHUNKS 后）：
+
+定位 sources 路径：
+
+<UMK_ROOT>/sources/<source_id>/manifest.json
+
+<UMK_ROOT>/sources/<source_id>/raw/（至少一个文件）
+
+抽检 raw 文件 sha256 与 manifest 内记录一致（manifest 格式按你实现；若未包含 entries sha，可先验证 manifest 存在且 raw 不为空，并在 Gate 报告里标明“hash-check skipped: no entries in manifest”，但最终目标是全量可校验）
+
+输出：
+
+fs/source_<id>_manifest.json（复制）
+
+fs/source_<id>_raw_sample.sha256.txt
+
+验证
+
+./scripts/gate/gate_api_contract.sh
+
+Commit B1-04：EvidenceChunk 不可变性 DB 负测（UPDATE/DELETE 必须失败）
+
+Message
+gate: assert evidence_chunk immutability via sqlite negative tests
+
+改动点
+
+umk_gate_runner_strict.py
+
+在 G6_CHUNKS 后：
+
+从响应中取一个 chunk_id（或直接 DB 查 evidence_chunk 任一行）
+
+对 sqlite 执行：
+
+UPDATE evidence_chunk SET ... WHERE chunk_id=?
+
+DELETE FROM evidence_chunk WHERE chunk_id=?
+
+预期触发器/约束报错；把错误写入 db/evidence_chunk_immutability_errors.json
+
+注意：如果表名不是 evidence_chunk，需要按 migrations SSOT 改成你的真实表名（建议以 02 的 DDL 为准）。
+
+验证
+
+./scripts/gate/gate_api_contract.sh
+
+Batch-2（P1）G2 Retrieval：隔离 + debug schema + capability 分支
+Commit B2-01：创建第二 workspace 并做跨 workspace “不得命中”隔离用例
+
+Message
+gate: add ws_isolation test with second workspace and distinct fixtures
+
+改动点
+
+umk_gate_runner_strict.py
+
+在 G3_WORKSPACE 后再创建 workspace_b：
+
+记录 state["workspace_id_b"]
+
+在 G4_SOURCE/G5_INGEST 对 workspace_a ingest 关键词 A
+
+给 workspace_b 写入不同 source（关键词 B）并 ingest
+
+在 G7_SEARCH：
+
+workspace_a search 关键词 B → results 为空（或 count=0）
+
+workspace_b search 关键词 A → results 为空
+
+验证
+
+./scripts/gate/gate_retrieval.sh
+
+Commit B2-02：所有 include_debug=true 的 search 都强制校验 debug 字段齐全
+
+Message
+gate: enforce search debug schema for all include_debug variants
+
+改动点
+
+在 search 的 run_search_variant() 成功返回后：
+
+统一调用 assert_debug_exists_and_shape(payload)：
+
+data.debug 必须存在
+
+debug.caps 必须存在并包含 vector_search/graph/temporal（至少这些）
+
+debug.mode_effective 存在
+
+debug.degraded 存在
+
+degraded=true 时 degraded_reasons 非空
+
+验证
+
+./scripts/gate/gate_retrieval.sh
+
+Commit B2-03：deep/temporal/graph：按 capabilities enabled/disabled 的分支断言（NotEnabled 或 degrade）
+
+Message
+gate: add capability-branch tests for deep/temporal/graph retrieval
+
+改动点
+
+在 G1_CAPS 保存 state["caps"] 后，增加：
+
+如果 temporal.enabled=false：发 strict temporal 查询 → 501 UMK_ERR_NOT_ENABLED（或你 SSOT 选择的行为）
+
+如果 graph.enabled=false：发 graph_expand.enabled=true 请求 → 必须 degraded 标注（或 NotEnabled，但必须写死并在 addendum/gate spec 一致）
+
+这块需要你服务端真正实现；runner 先落地断言，推动实现对齐。
+
+Batch-3（P1）G3 ContextPack：report 必填 + budget/never-trim + 去重
+Commit B3-01：ContextPack report 必填字段强断言（预算/裁剪/版本）
+
+Message
+gate: enforce contextpack report required fields and token_estimator_version
+
+改动点
+
+在 G8_CONTEXTPACK 成功后，补齐断言：
+
+data.report.budget
+
+data.report.selected
+
+data.report.trimmed
+
+data.report.policy_digest
+
+data.report.token_estimator_version
+
+data.report.degraded/degraded_reasons（即便未降级也应存在或可判定）
+
+同时对 pack.sections[].items[] 的 evidence 条目强制 source_refs 非空（你已有，但只做了 evidence 条件判断，建议扩展为“evidence section 全覆盖”）。
+
+Commit B3-02：never-trim 超预算负测（必须失败，不得静默裁剪）
+
+Message
+gate: add never-trim over-budget negative test (must fail)
+
+改动点
+
+需要一个可控 policy（通过 POST /v1/policies）让 never-trim 明显超过 budget。
+
+发送 POST /v1/contextpacks 并断言：
+
+400/409 + UMK_ERR_VALIDATION/UMK_ERR_CONFLICT
+
+details 含 required/available（或等价字段，需 SSOT 锁定）
+
+证据：保存错误响应 JSON（responses/）。
+
+Commit B3-03：DUPLICATE_REF 去重用例（必须解释）
+
+Message
+gate: add duplicate_ref dedupe test and trimmed reason assertion
+
+改动点
+
+构造同一 chunk 通过两条路径进入候选（例如 retrieval + must_include），并断言：
+
+pack 中不重复；或
+
+report.trimmed 里出现 reason=DUPLICATE_REF（或你锁定枚举）
+
+Batch-4（P1）G4 Governance：runs/decisions 回溯 + decision 质量门禁 + 幂等重放
+Commit B4-01：memorize 后追加 GET /v1/runs/{run_id} 与 /decisions
+
+Message
+gate: fetch run and decisions after memorize and validate envelope/pagination
+
+改动点
+
+G9_MEMORIZE 成功后，从响应取 run_id
+
+追加：
+
+GET /v1/runs/{run_id}
+
+GET /v1/runs/{run_id}/decisions?limit=...
+
+断言 envelope 以及分页形状（cursor/next_cursor 等按 OpenAPI）
+
+Commit B4-02：decisions[] 质量门禁（reason 非空 + evidence_refs 非空）
+
+Message
+gate: enforce decisions reason and evidence_refs non-empty
+
+改动点
+
+对 decisions 每项断言：
+
+reason 非空
+
+evidence_refs 非空（除非明确 system 决策并写明不可追溯）
+
+Commit B4-03：Idempotency-Key 重放与 mismatch 冲突用例（至少覆盖 memorize/contextpacks/changesets）
+
+Message
+gate: add idempotency replay and mismatch conflict tests
+
+改动点
+
+对一个 mutating endpoint（建议先 POST /v1/contextpacks）：
+
+同 Idempotency-Key + 同 payload 重放 → 200 且关键 id/digest 一致
+
+同 Idempotency-Key + 不同 payload → 409 UMK_ERR_CONFLICT 且 details.conflict=IDEMPOTENCY_KEY_MISMATCH
+
+Batch-5（P1）G5 ChangeSet：path scope + digests + 并发 + undo 校验
+Commit B5-01：apply/undo 响应字段强断言（state_digest_before/after）
+
+Message
+gate: enforce apply/undo response digest fields
+
+改动点
+
+G10_CHANGESET：
+
+apply 响应必须含 state_digest_before/state_digest_after
+
+undo 响应必须含 state_digest_after
+
+失败即 gate fail
+
+Commit B5-02：非法 path（.. / 绝对路径 / 反斜杠）必须拒绝 + fs 不变
+
+Message
+gate: add changeset path traversal negative tests
+
+改动点
+
+额外创建 changeset：path 分别为
+
+../x
+
+/abs/path
+
+state\\evil.json
+
+apply 必须返回 403/409（以你实现锁定为准，但必须稳定可判定）
+
+apply 后对 canonical hash 对比：不得出现新文件
+
+Commit B5-03：base_state_digest 并发门禁（不匹配必须 409）
+
+Message
+gate: add base_state_digest concurrency gate test
+
+改动点
+
+创建 changeset A（记录 base_state_digest）
+
+先 apply changeset B 改变 state
+
+再 apply A → 必须 conflict（409）
+
+Commit B5-04：workspace_lock 并发互斥（双 apply 或 apply vs undo）
+
+Message
+gate: add concurrent apply/undo lock contention test
+
+改动点
+
+runner 内用 threading / multiprocessing 并发触发两个请求：
+
+两个 apply 同时发
+
+预期：一个成功，一个返回 conflict（WORKSPACE_LOCKED 或等价）
+
+同时导出 db/workspace_lock 行快照到 db/workspace_lock_snapshot.json
+
+Commit B5-05：undo 后文件 hash 必须回到 apply 前
+
+Message
+gate: assert undo restores canonical hashes
+
+改动点
+
+apply 前记录 fs/canon_hashes_before_apply.txt
+
+apply 后记录 fs/canon_hashes_after_apply.txt
+
+undo 后记录 fs/canon_hashes_after_undo.txt
+
+断言 before == after_undo
+
+Batch-6（P1）G6 Capsule：manifest/entry 校验 + reject/rename/merge + ZipSlip
+Commit B6-01：export 后解压到 tmp 并校验 manifest + entries sha256（抽检→可升级全量）
+
+Message
+gate: verify capsule manifest and entry sha256 in tmp extraction
+
+改动点
+
+export 得到 capsule_path 后：
+
+解压到 out/<run_ts>/tmp/capsule_extract/
+
+读取 manifest.json（按 Capsule Spec）
+
+抽检 3 个 entries，校验 sha256/bytes
+
+证据写到 fs/capsule_manifest.json、fs/capsule_sha_check.txt
+
+Commit B6-02：reject 冲突必须返回 409 且冲突清单非空
+
+Message
+gate: enforce capsule reject conflict details non-empty
+
+改动点
+
+当前 runner 只断言 409 + code=UMK_ERR_CONFLICT
+
+增加断言：error.details 或 data.conflicts 非空（按你实现锁定一个口径）
+
+Commit B6-03：rename 必须返回 id_map，且不覆盖原 workspace
+
+Message
+gate: enforce capsule rename id_map and no overwrite
+
+改动点
+
+import(rename) 后：
+
+断言 data.id_map.project_id/workspace_id 存在
+
+对比导入前后原 workspace 的 canonical_hash 未变化
+
+新 workspace 的 canonical_hash 与 capsule extract 中 canonical 对齐（至少 state/current_state.json）
+
+Commit B6-04：merge 不得静默覆盖：必须返回 merge_proposal.changeset_id 或 409
+
+Message
+gate: enforce capsule merge produces draft changeset or conflict
+
+改动点
+
+import(merge) 后：
+
+若 200：必须 data.merge_proposal.changeset_id 存在
+
+canonical 未变化（直到用户 apply changeset）
+
+若 409：冲突清单必须非空
+
+Commit B6-05：ZipSlip（路径穿越）与 ZipBomb（尺寸/entries 限制）负测
+
+Message
+gate: add capsule zipslip/zipbomb negative tests
+
+改动点
+
+在 tmp/ 生成恶意 zip：
+
+entry: ../evil.txt
+
+entry: /abs/evil.txt
+
+entry: state\\evil.txt
+
+调用 import：必须拒绝（403/409/500：必须映射到锁定错误码之一，推荐 UMK_ERR_FORBIDDEN/UMK_ERR_IO_FAILURE）
+
+import 前后对比 <UMK_ROOT> 目录树：不得出现越界文件
+
+Batch-7（P1）G7 Scheduler（DB-only）：job/job_lease/job_attempt + uq_job_idem
+Commit B7-01：新增 G7_SCHEDULER_DB Gate：enqueue→lease→attempt→ack
+
+Message
+gate: implement scheduler db-only gate with job/lease/attempt lifecycle
+
+改动点
+
+runner 增加 gate：直接对 sqlite 写 job 表（按 02 migrations）
+
+导出：
+
+db/job.jsonl
+
+db/job_lease.jsonl
+
+db/job_attempt.jsonl
+
+Commit B7-02：uq_job_idem 幂等与 retry/backoff/dead 断言
+
+Message
+gate: add uq_job_idem idempotency and retry/backoff assertions
+
+改动点
+
+同 type+idempotency_key enqueue 两次：
+
+必须不产生第二条 job（或复用同 job_id）
+
+失败重试：attempt++，超过上限进入 dead/failed（按你实现锁定）
+
+Batch-8（P1）G8 Cache & Replay：capability gating + immutability + replay ref_integrity
+Commit B8-01：v2 gates 按 capabilities.activation_cache.enabled 自动 SKIP
+
+Message
+gate: capability-gate v2 cache/replay (skip if activation_cache disabled)
+
+改动点
+
+G11_CACHE/G12_REPLAY 执行前检查：
+
+state["caps"]["activation_cache"]["enabled"]
+
+disabled 时：
+
+record("G11_CACHE","skipped",200,{"skipped":true,...})
+
+不再失败
+
+Commit B8-02：cache_artifact 幂等与不可变负测（UPDATE 必须失败）
+
+Message
+gate: enforce cache_artifact idempotency and immutability
+
+改动点
+
+创建相同 cache_key/digest 两次：不得重复
+
+对 sqlite 直接 UPDATE 核心字段，预期触发器失败，写 db/cache_artifact_immutability_errors.json
+
+Commit B8-03：replay basis 使用真实 run_id（当前 run_demo 必然漂移）
+
+Message
+gate: use real run_id for replay basis and validate ref_integrity
+
+改动点
+
+在 memorize / changeset apply 等位置保存 state["last_run_id"]
+
+G12_REPLAY 的 body.basis.value 改为 state["last_run_id"]
+
+replay 返回 snapshot 后：
+
+检查 snapshot 引用对象存在（最小：snapshot_id 可 GET；若 payload 含 refs 列表则逐个校验）
+
+Batch-9（P1）G9 Observability：metrics schema + request_id 日志贯通
+Commit B9-01：metrics schema 强断言（histograms 必含 search/contextpack/cache_build）
+
+Message
+gate: validate metrics histograms schema per OpenAPI
+
+改动点
+
+建议优先在 runner 的 G0_METRICS 做（比 gate-all 更 SSOT）：
+
+data.histograms.search_latency_ms
+
+data.histograms.contextpack_latency_ms
+
+data.histograms.cache_build_latency_ms
+
+每个 histogram 必含 p50/p95/p99/count
+
+Commit B9-02：日志贯通（X-Request-Id + run_id 可 grep），复制到 out/logs
+
+Message
+gate: assert request_id/run_id appear in umk.jsonl and archive logs
+
+改动点
+
+runner 为每个请求生成 X-Request-Id（现在只在 gate-all probes 做）
+
+结束后在 <UMK_ROOT>/logs/umk.jsonl grep：
+
+至少一条包含该 request_id
+
+至少一条包含 last_run_id
+
+将日志复制到 out/<run_ts>/logs/umk.jsonl
+
+Batch-10（P1）G10 Security & Robustness：把 gate_security.sh 从 placeholder 变成真实门禁
+Commit B10-01：gate_security.sh 调用真实安全 Gate（至少 ZipSlip + path traversal + 并发互斥）
+
+Message
+gate: upgrade gate_security.sh to run real security gates
+
+改动点
+
+gate_security.sh 不再只跑 health/caps
+
+改为依次调用 runner gates：
+
+changeset path traversal（B5-02）
+
+capsule zipslip（B6-05）
+
+workspace_lock 并发（B5-04）
+
+Commit B10-02：崩溃恢复 Gate（需要服务端测试钩子或可控 IO 故障模拟）
+
+Message
+gate: add crash-recovery test (staging recovery)
+
+改动点
+
+这条通常需要服务端提供可控故障注入（测试环境下）或用 FS 权限模拟 rename 失败
+
+runner 增加：
+
+故障前后 canonical hash 对比
+
+staging 目录存在性/清理行为留证
+
+Batch-11（P2）把 gate-all.ps1 升级为“测试总控”：本地 OpenAPI 契约验证（不依赖服务端 openapi.json）
+
+你当前 openapi_v2.yaml 文件顶部有中文说明行（非 YAML），直接用标准 YAML parser 会报错；因此需要“剥离 preamble”的小工具。
+
+Commit B11-01：新增 tools：strip_preamble_openapi.py（提取从 openapi: 起的 YAML）
+
+Message
+tools: add openapi preamble stripper for local SSOT parsing
+
+改动点
+
+新增 scripts/gate/tools/strip_openapi_preamble.py
+
+读 openapi_v2.yaml
+
+找到第一行 openapi: 的行号，从那里开始输出为临时 YAML（写到 out/tmp）
+
+供后续 contract tests 使用
+
+Commit B11-02：gate-all.ps1 支持 -OpenApiPath 读取本地 openapi_v2.yaml（SSOT），OpenAPI discovery 不再是硬失败
+
+Message
+gate-all: use local openapi_v2.yaml for probes; remote openapi discovery optional
+
+改动点
+
+gate-all.ps1 增加参数：[string] $OpenApiPath = (Join-Path $RepoRoot "openapi_v2.yaml")
+
+优先读取本地 OpenAPI（通过 B11-01 预处理），再做：
+
+safe GET endpoints 枚举
+
+boundary probes endpoint 枚举
+
+若本地 OpenAPI 存在且可解析：不再因为服务端缺少 /openapi.json 而 FAIL
+
+远端 openapi discovery 变为 optional（仅用于对比/诊断）
+
+Commit B11-03：新增 Contract probe 强化：不止检查 Envelope 三键，还检查 Addendum 的空对象规则（data/error must be {})
+
+Message
+gate-all: strengthen envelope contract (empty object rules)
+
+改动点
+
+在 Assert-Envelope 增加可选严格模式：
+
+success（2xx）时 error 必须是 {}（空对象）
+
+error（>=400）时 data 必须是 {}（空对象）
+
+这条与 Addendum §1.1 是硬锁，属于“契约测试”。（注意：不要破坏现有 runner 的权威性，gate-all 仅作为附加探针。）
+
+你可以直接按这个合并顺序推进（避免返工）
+
+Batch-0：B0-01 → B0-02 → B0-03 → B0-04 → B0-05（CR doc）
+
+Batch-1：B1-01 → B1-02 → B1-03 → B1-04
+
+Batch-2 → Batch-10（按 Gate 编号顺序）
+
+最后再做 Batch-11（P2：gate-all 升级），这样 CI 才能稳定跑“本地 SSOT 契约探针”。

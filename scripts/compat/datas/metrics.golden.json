@@ -1,0 +1,1 @@
+{"request_id":"<REDACTED>","meta":null,"error":{},"data":{"counters":{"requests_total":0.0},"gauges":{"active_connections":0.0},"histograms":{"search_latency_ms":{"p50":0.0,"p95":0.0,"p99":0.0,"count":0},"contextpack_latency_ms":{"p50":0.0,"p95":0.0,"p99":0.0,"count":0},"cache_build_latency_ms":{"p50":0.0,"p95":0.0,"p99":0.0,"count":0}}}}
