@@ -28,6 +28,17 @@ function Assert-JsonMatch([string]$ActualJson, [string]$Id) {
     if ($actualObj.PSObject.Properties.Match('request_id')) { $actualObj.request_id = "<REDACTED>" }
     if ($actualObj.PSObject.Properties.Match('meta')) { $actualObj.meta = $null }
     
+    if ($Id -eq "metrics" -and $actualObj.data) {
+        # Normalize volatile metrics for comparison
+        if ($actualObj.data.counters) { $actualObj.data.counters.psobject.properties | ForEach-Object { $_.Value = 0.0 } }
+        if ($actualObj.data.gauges) { $actualObj.data.gauges.psobject.properties | ForEach-Object { $_.Value = 0.0 } }
+        if ($actualObj.data.histograms) { 
+            $actualObj.data.histograms.psobject.properties | ForEach-Object { 
+                $_.Value.p50 = 0.0; $_.Value.p95 = 0.0; $_.Value.p99 = 0.0; $_.Value.count = 0 
+            } 
+        }
+    }
+    
     $canonJson = $actualObj | ConvertTo-Json -Depth 50 -Compress # Normalize formatting
     
     if (-not (Test-Path $goldenFile) -or $UpdateGolden) {
@@ -37,11 +48,13 @@ function Assert-JsonMatch([string]$ActualJson, [string]$Id) {
     }
     
     $expectedJson = Get-Content $goldenFile -Raw -Encoding utf8
+    $canonNormalized = $canonJson.TrimEnd("`r", "`n")
+    $expectedNormalized = $expectedJson.TrimEnd("`r", "`n")
     
     # Simple exact match for MVP. 
     # For robust compat, we should do schema check or deep diff ignoring values, 
     # but exact structure match (with consistent serialization) is a good strict start.
-    if ($canonJson -eq $expectedJson) {
+    if ($canonNormalized -eq $expectedNormalized) {
         Add-Result $ctx $Id "PASS" "Matches golden"
     }
     else {
@@ -60,7 +73,7 @@ if ($r.status -eq 200) {
     $obj = Convert-JsonSafely $r.body
     
     # Spot check a few known keys from the Addendum patch
-    $hasFeatures = $obj.data.features -ne $null
+    $hasFeatures = $null -ne $obj.data.features
     $hasGraphObj = $obj.data.features.graph -is [System.Collections.IDictionary] -or $obj.data.features.graph -is [hashtable] -or $obj.data.features.graph -is [System.Management.Automation.PSCustomObject]
     
     if ($hasFeatures -and $hasGraphObj) {

@@ -98,12 +98,8 @@ async def global_exception_handler(request: Request, exc: Exception):
     err_msg = "".join(traceback.format_exception(None, exc, exc.__traceback__))
     import traceback
     err_msg = "".join(traceback.format_exception(None, exc, exc.__traceback__))
-    print(f"!!! GLOBAL EXCEPTION CAUGHT !!!\n{err_msg}")
-    try:
-        with open("debug_error.log", "a", encoding="utf-8") as f:
-            f.write(f"Global Error: {exc}\n{err_msg}\n")
-    except Exception as e:
-        print(f"Failed to write log: {e}")
+    with open("E:/umk_global_error.log", "a", encoding="utf-8") as f:
+        f.write(f"Global Error: {exc}\n{err_msg}\n")
     
     return error_envelope(
         "srv-fatal",
@@ -174,13 +170,7 @@ async def metrics_middleware(request: Request, call_next):
     start_request_timer()
     
     # Process request
-    try:
-        response = await call_next(request)
-    except Exception as e:
-        print(f"!!! MIDDLEWARE EXCEPTION !!! {e}")
-        import traceback
-        traceback.print_exc()
-        raise e
+    response = await call_next(request)
     
     # Calculate duration
     duration_ms = (time.perf_counter() - start_time) * 1000

@@ -17,6 +17,9 @@ $ScriptDir = Split-Path $MyInvocation.MyCommand.Path
 . (Join-Path $ScriptDir "..\common\TestUtils.ps1")
 
 $ctx = Init-Suite "FI-SUITE" $BaseUrl $UmkRoot $OutDir
+$realProjId = $null
+$realWId = $null
+$realCsId = $null
 
 # Setup Project
 $projId = "fi_test_$(NowStamp)"
@@ -29,21 +32,23 @@ Start-Sleep -Seconds 1
 
 $rW = Invoke-Http "POST" "$($ctx.BaseUrl)/v1/projects/$realProjId/workspaces" @{ "Idempotency-Key" = "$wId" } (@{ name = $wId; mode = "interactive"; default_policy_id = "default" } | ConvertTo-Json) 30
 if ($rW.status -ne 200) { Fail "Failed to create FI workspace (Status=$($rW.status)): $($rW.body)" }
+$realWId = (Convert-JsonSafely $rW.body).data.workspace_id
 
 
 # --- FI-001: DB Lock ---
 Write-Step "FI-001: DB Lock Injection"
-$dbPath = Join-Path (Get-Abs $UmkRoot) "db\umk.sqlite3"
+$dbPath = Join-Path (Get-Abs $UmkRoot) "umk_data\db\umk.sqlite3"
 
 if (Test-Path $dbPath) {
     # Exclusive open
+    $fileStream = $null
     try {
         $fileStream = [System.IO.File]::Open($dbPath, 'Open', 'ReadWrite', 'None')
         Write-Info "DB Locked exclusively."
         
         # Attempt write
         $body = @{
-            project_id = $realProjId; workspace_id = $wId; inputs = @{ source_ids = @(); chunk_ids = @(); messages = @() }; dry_run = $false
+            project_id = $realProjId; workspace_id = $realWId; inputs = @{ source_ids = @(); chunk_ids = @(); messages = @() }; dry_run = $false
         } | ConvertTo-Json -Depth 10
         
         $r = Invoke-Http "POST" "$($ctx.BaseUrl)/v1/memorize" @{} $body 5
@@ -84,7 +89,7 @@ Write-Step "FI-004: Concurrency (Apply vs Undo)"
 # We need a changeset first
 $csId = "fi_cs_$(NowStamp)"
 $csBody = @{
-    project_id = $realProjId; workspace_id = $wId; summary = "FI Concurrency"; 
+    project_id = $realProjId; workspace_id = $realWId; summary = "FI Concurrency"; 
     diff = @{ file_ops = @(@{op = "write"; path = "fi.txt"; content_text = "fi" }); db_ops = @() }
 } | ConvertTo-Json -Depth 10
 
@@ -100,8 +105,8 @@ $realCsId = $jCs.data.changeset_id
 # Race Apply vs Undo (Undo might fail if applied not done, so Race Apply vs Apply is better for Lock check)
 # Actually spec says FI-004 Apply vs Undo.
 # Let's race two Applies. One should win, one should 409 LOCKED.
-$job1 = Start-Job -ScriptBlock { param($U, $B, $H) Invoke-WebRequest -Uri "$U/apply" -Method Post -Headers $H -Body $B } -ArgumentList @("$($ctx.BaseUrl)/v1/changesets/$realCsId", "{}", @{"Idempotency-Key" = "race1" }) 
-$job2 = Start-Job -ScriptBlock { param($U, $B, $H) Invoke-WebRequest -Uri "$U/apply" -Method Post -Headers $H -Body $B } -ArgumentList @("$($ctx.BaseUrl)/v1/changesets/$realCsId", "{}", @{"Idempotency-Key" = "race2" })
+$job1 = Start-Job -ScriptBlock { param($U, $B, $H) try { $r = Invoke-WebRequest -Uri "$U/apply" -Method Post -Headers $H -Body $B; return $r } catch { return $_.Exception.Response } } -ArgumentList @("$($ctx.BaseUrl)/v1/changesets/$realCsId", "{}", @{"Idempotency-Key" = "race1" }) 
+$job2 = Start-Job -ScriptBlock { param($U, $B, $H) try { $r = Invoke-WebRequest -Uri "$U/apply" -Method Post -Headers $H -Body $B; return $r } catch { return $_.Exception.Response } } -ArgumentList @("$($ctx.BaseUrl)/v1/changesets/$realCsId", "{}", @{"Idempotency-Key" = "race2" })
 
 Wait-Job $job1, $job2 | Out-Null
 $r1 = Receive-Job $job1
