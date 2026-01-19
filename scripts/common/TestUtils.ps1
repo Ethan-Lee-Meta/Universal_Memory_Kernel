@@ -42,6 +42,25 @@ function Get-Abs([string]$p) {
     try { return (Resolve-Path $p).Path } catch { return $p }
 }
 
+$Script:RepoRoot = Get-Abs (Join-Path $PSScriptRoot "..\..")
+
+function Get-RelPath([string]$p) {
+    if (-not $p) { return $p }
+    $abs = Get-Abs $p
+    if (-not $abs -or -not $Script:RepoRoot) { return $p }
+    try {
+        $root = $Script:RepoRoot.TrimEnd("\", "/")
+        $rootUri = New-Object System.Uri(($root + [IO.Path]::DirectorySeparatorChar))
+        $pathUri = New-Object System.Uri($abs)
+        $rel = $rootUri.MakeRelativeUri($pathUri).ToString()
+        $rel = [System.Uri]::UnescapeDataString($rel)
+        return $rel -replace "/", [IO.Path]::DirectorySeparatorChar
+    }
+    catch {
+        return $p
+    }
+}
+
 function Save-Text([string]$Path, [string]$Text) {
     New-DirectoryIfMissing (Split-Path -Parent $Path)
     [IO.File]::WriteAllText($Path, $Text, [Text.Encoding]::UTF8)
@@ -199,21 +218,23 @@ function Init-Suite([string]$SuiteName, [string]$BaseUrl, [string]$UmkRoot, [str
     if (-not $UmkRoot) { Fail "UmkRoot required" }
     
     $timestamp = NowStamp
-    if (-not $OutDir) { 
-        $OutDir = Join-Path (Get-Abs $UmkRoot) "out\$timestamp" 
+    if (-not $OutDir) {
+        $OutDir = Join-Path $UmkRoot "out\$timestamp"
     }
-    New-DirectoryIfMissing $OutDir
-    New-DirectoryIfMissing (Join-Path $OutDir "responses")
-    New-DirectoryIfMissing (Join-Path $OutDir "logs")
-    New-DirectoryIfMissing (Join-Path $OutDir "summaries")
+    $outDirAbs = Get-Abs $OutDir
+    New-DirectoryIfMissing $outDirAbs
+    New-DirectoryIfMissing (Join-Path $outDirAbs "responses")
+    New-DirectoryIfMissing (Join-Path $outDirAbs "logs")
+    New-DirectoryIfMissing (Join-Path $outDirAbs "summaries")
     
     Write-Host "=== SUITE: $SuiteName ===" -ForegroundColor Cyan
     Write-Info "BaseUrl: $BaseUrl"
-    Write-Info "OutDir:  $OutDir"
+    Write-Info "OutDir:  $(Get-RelPath $outDirAbs)"
     
     return [pscustomobject]@{
         Name    = $SuiteName
-        OutDir  = (Get-Abs $OutDir)
+        OutDir  = $outDirAbs
+        OutDirRel = Get-RelPath $outDirAbs
         BaseUrl = $BaseUrl.TrimEnd("/")
         Context = @{ Results = @() }
     }

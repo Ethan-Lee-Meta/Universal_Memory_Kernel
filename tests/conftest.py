@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from app.core.config import Settings
 from app.db.migrate import migrate
 from app.services.fs_contract import ensure_umk_root_layout
+from app.services.policy_store import DEFAULT_PROJECT_ID, DEFAULT_WORKSPACE_ID, ensure_policy_row
 
 
 @pytest.fixture(scope="session")
@@ -76,6 +77,13 @@ def test_project(db_connection) -> dict:
         (project_id, "Test Project", "testing", now, now)
     )
     db_connection.commit()
+    ensure_policy_row(
+        db_connection,
+        "pol_default",
+        DEFAULT_PROJECT_ID,
+        DEFAULT_WORKSPACE_ID,
+    )
+    db_connection.commit()
     
     return {"project_id": project_id, "name": "Test Project", "domain": "testing"}
 
@@ -103,7 +111,7 @@ def test_workspace(db_connection, test_project, umk_root) -> dict:
 
 
 @pytest.fixture
-def test_policy(db_connection) -> dict:
+def test_policy(db_connection, test_workspace) -> dict:
     """Create a test policy."""
     import json
     import hashlib
@@ -117,12 +125,37 @@ def test_policy(db_connection) -> dict:
     now = iso_utc_now()
     
     db_connection.execute(
-        "INSERT INTO policy(policy_id, version, content_json, policy_digest, created_at, updated_at) VALUES(?,?,?,?,?,?);",
-        (policy_id, "1.0", content_json, digest, now, now)
+        """
+        INSERT INTO policy(
+            policy_id, project_id, workspace_id, name, type,
+            version, policy_json, policy_digest, is_active,
+            created_at, updated_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?);
+        """,
+        (
+            policy_id,
+            test_workspace["project_id"],
+            test_workspace["workspace_id"],
+            policy_id,
+            "pack",
+            "1.0",
+            content_json,
+            digest,
+            1,
+            now,
+            now,
+        )
     )
     db_connection.commit()
     
-    return {"policy_id": policy_id, "version": "1.0", "content": content, "digest": digest}
+    return {
+        "policy_id": policy_id,
+        "version": "1.0",
+        "content": content,
+        "digest": digest,
+        "project_id": test_workspace["project_id"],
+        "workspace_id": test_workspace["workspace_id"],
+    }
 
 
 @pytest.fixture

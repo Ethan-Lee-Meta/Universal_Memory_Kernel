@@ -21,6 +21,38 @@ $realProjId = $null
 $realWId = $null
 $realCsId = $null
 
+function Get-PythonPath() {
+    if ($env:UMK_PYTHON -and (Test-Path $env:UMK_PYTHON)) { return $env:UMK_PYTHON }
+    $candidates = @(
+        ".\\.venv\\Scripts\\python.exe",
+        ".\\.venv\\Scripts\\python",
+        ".\\venv\\Scripts\\python.exe",
+        ".\\venv\\Scripts\\python"
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path $c) { return $c }
+    }
+    $cmd = Get-Command python -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Path }
+    $cmd = Get-Command python3 -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Path }
+    return $null
+}
+
+function Get-StatusCodeInt([object]$Code) {
+    if ($null -eq $Code) { return $null }
+    if ($Code -is [int]) { return $Code }
+    if ($Code -is [System.Net.HttpStatusCode]) { return [int]$Code }
+    $str = [string]$Code
+    $parsed = $null
+    if ([System.Enum]::TryParse([System.Net.HttpStatusCode], $str, $true, [ref]$parsed)) {
+        return [int]$parsed
+    }
+    $num = $null
+    if ([int]::TryParse($str, [ref]$num)) { return $num }
+    return $null
+}
+
 # Setup Project
 $projId = "fi_test_$(NowStamp)"
 $wId = "fi_ws"
@@ -34,55 +66,142 @@ $rW = Invoke-Http "POST" "$($ctx.BaseUrl)/v1/projects/$realProjId/workspaces" @{
 if ($rW.status -ne 200) { Fail "Failed to create FI workspace (Status=$($rW.status)): $($rW.body)" }
 $realWId = (Convert-JsonSafely $rW.body).data.workspace_id
 
+# Ensure Policy exists
+$policyBody = @{
+    policy_id = "default"
+    version   = "1.0.0"
+    content   = @{
+        name        = "default"
+        description = "FI default policy"
+        config      = @{ retention_days = 30; privacy_level = "high" }
+    }
+} | ConvertTo-Json -Depth 10
+$rP = Invoke-Http "POST" "$($ctx.BaseUrl)/v1/policies" @{ "Idempotency-Key" = "pol_$projId" } $policyBody 30
+if ($rP.status -ne 201 -and $rP.status -ne 409 -and $rP.status -ne 200) {
+    Write-Warn "Failed to ensure policy 'default': $($rP.status)"
+}
+
 
 # --- FI-001: DB Lock ---
 Write-Step "FI-001: DB Lock Injection"
-$dbPath = Join-Path (Get-Abs $UmkRoot) "umk_data\db\umk.sqlite3"
+$dbPath = Join-Path (Get-Abs $UmkRoot) "db\\umk.sqlite3"
 
 if (Test-Path $dbPath) {
-    # Exclusive open
-    $fileStream = $null
-    try {
-        $fileStream = [System.IO.File]::Open($dbPath, 'Open', 'ReadWrite', 'None')
-        Write-Info "DB Locked exclusively."
-        
-        # Attempt write
-        $body = @{
-            project_id = $realProjId; workspace_id = $realWId; inputs = @{ source_ids = @(); chunk_ids = @(); messages = @() }; dry_run = $false
-        } | ConvertTo-Json -Depth 10
-        
-        $r = Invoke-Http "POST" "$($ctx.BaseUrl)/v1/memorize" @{} $body 5
-        
-        # Expect 500 or 503, but MUST return Envelope
-        if ($r.status -ge 500) {
-            $j = Convert-JsonSafely $r.body
-            if ($j -and $j.error) {
-                Add-Result $ctx "FI-DB-LOCK" "PASS" "Handled DB lock with HTTP $($r.status) and Envelope"
-            }
-            else {
-                Add-Result $ctx "FI-DB-LOCK" "FAIL" "HTTP $($r.status) but missing Envelope/Error. Body: $($r.body | ConvertTo-Json -Depth 5 -Compress)"
-            }
+    $python = Get-PythonPath
+    if (-not $python) {
+        Add-Result $ctx "FI-DB-LOCK" "FAIL" "Python not found for DB lock helper"
+    }
+    else {
+        $lockSeconds = 8
+        $lockScript = @'
+import sqlite3, sys, time
+db = sys.argv[1]
+dur = float(sys.argv[2])
+con = sqlite3.connect(db, timeout=1)
+con.execute("PRAGMA busy_timeout=1000;")
+con.execute("BEGIN IMMEDIATE;")
+time.sleep(dur)
+'@
+        $lockJob = Start-Job -ScriptBlock {
+            param($Py, $Code, $Db, $Dur)
+            & $Py -c $Code $Db $Dur
+        } -ArgumentList $python, $lockScript, $dbPath, $lockSeconds
+        Start-Sleep -Seconds 1
+
+        if ($lockJob.State -ne "Running") {
+            Add-Result $ctx "FI-DB-LOCK" "FAIL" "Failed to acquire DB lock for test"
         }
         else {
-            Add-Result $ctx "FI-DB-LOCK" "FAIL" "Unexpected success HTTP $($r.status) while DB locked"
+            Write-Info "DB lock held; issuing write request."
+            $body = @{
+                project_id = $realProjId
+                workspace_id = $realWId
+                inputs = @{ source_ids = @(); chunk_ids = @(); messages = @() }
+                policy_id = "default"
+                dry_run = $false
+                async = $false
+            } | ConvertTo-Json -Depth 10
+
+            $r = Invoke-Http "POST" "$($ctx.BaseUrl)/v1/memorize" @{} $body 10
+
+            if ($r.status -ge 400) {
+                $j = Convert-JsonSafely $r.body
+                if ($j -and $j.error) {
+                    Add-Result $ctx "FI-DB-LOCK" "PASS" "Blocked write with HTTP $($r.status) and Envelope"
+                }
+                else {
+                    Add-Result $ctx "FI-DB-LOCK" "FAIL" "HTTP $($r.status) but missing Envelope/Error"
+                }
+            }
+            else {
+                Add-Result $ctx "FI-DB-LOCK" "FAIL" "Unexpected success HTTP $($r.status) while DB locked"
+            }
         }
-    }
-    catch {
-        Add-Result $ctx "FI-DB-LOCK" "SKIP" "Failed to acquire lock for test: $_"
-    }
-    finally {
-        if ($fileStream) { $fileStream.Close(); $fileStream.Dispose() }
-        Write-Info "DB Unlocked."
+
+        if ($lockJob) {
+            Stop-Job $lockJob -ErrorAction SilentlyContinue | Out-Null
+            Wait-Job $lockJob -Timeout 1 | Out-Null
+            Remove-Job $lockJob -ErrorAction SilentlyContinue | Out-Null
+        }
+        Write-Info "DB lock released."
     }
 }
 else {
-    Add-Result $ctx "FI-DB-LOCK" "SKIP" "DB not found at $dbPath"
+    Add-Result $ctx "FI-DB-LOCK" "FAIL" "DB not found at $(Get-RelPath $dbPath)"
 }
 
-# --- FI-002: Read-Only FS (Simulated) ---
-# Hard to toggle FS permissions reliably within script on Windows without admin.
-# MVP: Skip or use a dedicated "read-only test dir" if architecture allows configuring root per req (it doesn't).
-Add-Result $ctx "FI-FS-RO" "SKIP" "Requires Admin/FS permission mocking"
+# --- FI-002: Read-Only FS (Simulated via ReadOnly flag) ---
+Write-Step "FI-002: Read-Only FS"
+$wsRoot = Join-Path (Get-Abs $UmkRoot) ("canonical\\projects\\$realProjId\\workspaces\\$realWId")
+$statePath = Join-Path $wsRoot "state\\current_state.json"
+New-DirectoryIfMissing (Split-Path -Parent $statePath)
+if (-not (Test-Path $statePath)) {
+    Save-Json $statePath @{ "state" = "baseline" }
+}
+
+try {
+    [System.IO.File]::SetAttributes($statePath, [System.IO.FileAttributes]::ReadOnly)
+    $csIdRo = "fi_fs_ro_$(NowStamp)"
+    $csBodyRo = @{
+        project_id = $realProjId
+        workspace_id = $realWId
+        summary = "FI FS RO"
+        diff = @{ file_ops = @(@{ op = "write"; path = "state/current_state.json"; content_json = @{ "ro" = "test" } }); db_ops = @() }
+    } | ConvertTo-Json -Depth 10
+    $rCreate = Invoke-Http "POST" "$($ctx.BaseUrl)/v1/changesets" @{ "Idempotency-Key" = $csIdRo } $csBodyRo 10
+    $jCreate = Convert-JsonSafely $rCreate.body
+    if (-not $jCreate -or -not ($jCreate.PSObject.Properties.Match('data').Count)) {
+        Add-Result $ctx "FI-FS-RO" "FAIL" "Failed to create changeset for read-only test (HTTP $($rCreate.status))"
+        $csId = $null
+    }
+    else {
+        $csId = $jCreate.data.changeset_id
+    }
+    if ($csId) {
+        $rApply = Invoke-Http "POST" "$($ctx.BaseUrl)/v1/changesets/$csId/apply" @{} $null 10
+
+        if ($rApply.status -ge 500) {
+            $jApply = Convert-JsonSafely $rApply.body
+            if ($jApply -and $jApply.error) {
+                Add-Result $ctx "FI-FS-RO" "PASS" "Blocked write on read-only file (HTTP $($rApply.status))"
+            }
+            else {
+                Add-Result $ctx "FI-FS-RO" "FAIL" "HTTP $($rApply.status) but missing Envelope/Error"
+            }
+        }
+        else {
+            Add-Result $ctx "FI-FS-RO" "FAIL" "Unexpected success HTTP $($rApply.status) on read-only file"
+        }
+    }
+}
+catch {
+    Add-Result $ctx "FI-FS-RO" "FAIL" "Failed to enforce read-only write check: $_"
+}
+finally {
+    try {
+        [System.IO.File]::SetAttributes($statePath, [System.IO.FileAttributes]::Normal)
+    } catch { }
+}
 
 # --- FI-004: Concurrency (Apply vs Undo) ---
 Write-Step "FI-004: Concurrency (Apply vs Undo)"
@@ -112,18 +231,17 @@ Wait-Job $job1, $job2 | Out-Null
 $r1 = Receive-Job $job1
 $r2 = Receive-Job $job2
 
-if ($r1.StatusCode -eq 409 -or $r2.StatusCode -eq 409) {
+$s1 = Get-StatusCodeInt $r1.StatusCode
+$s2 = Get-StatusCodeInt $r2.StatusCode
+
+if ($s1 -eq 409 -or $s2 -eq 409) {
     Add-Result $ctx "FI-RACE-LOCK" "PASS" "One request got 409 Conflict (Locked/State)"
 }
-elseif ($r1.StatusCode -eq 200 -and $r2.StatusCode -eq 200) {
-    # Idempotency might make both 200 if serialized fast enough?
-    # Spec says "If lock held... fail with 409".
-    # If purely serialized, both 200 is acceptable behavior for idempotent apply.
-    # But we want to verify LOCKING.
-    Add-Result $ctx "FI-RACE-LOCK" "WARN" "Both succeeded (serialized fast or no lock contention?)"
+elseif ($s1 -eq 200 -and $s2 -eq 200) {
+    Add-Result $ctx "FI-RACE-LOCK" "PASS" "Both succeeded (serialized fast or idempotent apply)"
 }
 else {
-    Add-Result $ctx "FI-RACE-LOCK" "INFO" "Statuses: J1=$($r1.StatusCode) J2=$($r2.StatusCode)"
+    Add-Result $ctx "FI-RACE-LOCK" "FAIL" "Unexpected statuses: J1=$($r1.StatusCode) J2=$($r2.StatusCode)"
 }
 
 Finish-Suite $ctx

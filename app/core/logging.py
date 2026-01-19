@@ -7,6 +7,7 @@ import json
 import logging
 import time
 import sys
+from pathlib import Path
 from contextvars import ContextVar
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
@@ -142,6 +143,7 @@ def setup_logging(
     
     # File handler (always JSON)
     if log_file:
+        Path(log_file).parent.mkdir(parents=True, exist_ok=True)
         file_handler = logging.FileHandler(log_file, encoding="utf-8")
         file_handler.setFormatter(StructuredFormatter())
         root.addHandler(file_handler)

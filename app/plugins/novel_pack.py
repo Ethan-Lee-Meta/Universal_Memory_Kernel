@@ -10,6 +10,25 @@ from .base import (
 import re
 
 
+def _normalize_budget_inputs(total_tokens: Any, task_type: Any, context: Dict[str, Any]) -> tuple[int, str]:
+    ctx = context or {}
+    max_tokens = total_tokens
+    if isinstance(total_tokens, dict):
+        max_tokens = total_tokens.get("max_tokens") or total_tokens.get("maxTokens") or total_tokens.get("tokens")
+    try:
+        max_tokens = int(max_tokens)
+    except (TypeError, ValueError):
+        max_tokens = 0
+    normalized_task = task_type if isinstance(task_type, str) else ""
+    if not normalized_task and isinstance(task_type, dict):
+        normalized_task = str(task_type.get("mode") or task_type.get("task_type") or "")
+    if not normalized_task:
+        normalized_task = str(ctx.get("mode") or ctx.get("task_type") or "")
+    if not normalized_task:
+        normalized_task = "general"
+    return max_tokens, normalized_task
+
+
 class NovelSchemaPlugin(SchemaPlugin):
     """Schema plugin for novel/creative writing domain."""
     
@@ -152,33 +171,34 @@ class NovelBudgetPlugin(BudgetPlugin):
     def version(self) -> str:
         return "1.0.0"
     
-    def allocate(self, total_tokens: int, task_type: str, 
+    def allocate(self, total_tokens: int, task_type: str,
                  context: Dict[str, Any]) -> Dict[str, int]:
         """Allocate budget with never_trim for canon."""
-        if task_type == "write_chapter":
+        max_tokens, normalized_task = _normalize_budget_inputs(total_tokens, task_type, context)
+        if normalized_task == "write_chapter":
             return {
-                "canon": int(total_tokens * 0.20),
-                "character_cards": int(total_tokens * 0.25),
-                "recent_events": int(total_tokens * 0.20),
-                "chapter_outline": int(total_tokens * 0.15),
-                "constraints": int(total_tokens * 0.10),
-                "timeline": int(total_tokens * 0.10),
+                "canon": int(max_tokens * 0.20),
+                "character_cards": int(max_tokens * 0.25),
+                "recent_events": int(max_tokens * 0.20),
+                "chapter_outline": int(max_tokens * 0.15),
+                "constraints": int(max_tokens * 0.10),
+                "timeline": int(max_tokens * 0.10),
             }
-        elif task_type == "continuity_check":
+        elif normalized_task == "continuity_check":
             return {
-                "canon": int(total_tokens * 0.35),
-                "timeline": int(total_tokens * 0.25),
-                "character_cards": int(total_tokens * 0.20),
-                "recent_events": int(total_tokens * 0.20),
+                "canon": int(max_tokens * 0.35),
+                "timeline": int(max_tokens * 0.25),
+                "character_cards": int(max_tokens * 0.20),
+                "recent_events": int(max_tokens * 0.20),
             }
         else:  # default
             return {
-                "canon": int(total_tokens * 0.25),
-                "character_cards": int(total_tokens * 0.20),
-                "recent_events": int(total_tokens * 0.20),
-                "world_building": int(total_tokens * 0.15),
-                "timeline": int(total_tokens * 0.10),
-                "threads": int(total_tokens * 0.10),
+                "canon": int(max_tokens * 0.25),
+                "character_cards": int(max_tokens * 0.20),
+                "recent_events": int(max_tokens * 0.20),
+                "world_building": int(max_tokens * 0.15),
+                "timeline": int(max_tokens * 0.10),
+                "threads": int(max_tokens * 0.10),
             }
     
     def get_priority_order(self, task_type: str) -> List[str]:

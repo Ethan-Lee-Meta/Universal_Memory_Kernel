@@ -20,12 +20,77 @@ $ctx = Init-Suite "SEC-SUITE" $BaseUrl $UmkRoot $OutDir
 $tmpDir = Join-Path $ctx.OutDir "tmp_sec"
 New-DirectoryIfMissing $tmpDir
 
-# --- Helper: Create Malicious Zip (ZipSlip) ---
-# PowerShell's Compress-Archive doesn't allow relative paths like ../
-# We must use .NET IO.Compression directly if possible, or just mock the request logic if we can't easily forge zips.
-# For MVP, we'll try to use a "Path Traversal in ChangeSet" which is easier to construct json-wise.
-# Real ZipSlip generation requires constructing a zip where entry.FullName starts with ../, which standard libs often block.
-# We will focus on SEC-003 (ChangeSet) first as it is purely JSON based and critical.
+function Format-PathDisplay([string]$p) {
+    if (-not $p) { return $p }
+    if ([System.IO.Path]::IsPathRooted($p)) {
+        return "<abs>/" + (Split-Path $p -Leaf)
+    }
+    return $p
+}
+
+function Get-PythonPath() {
+    if ($env:UMK_PYTHON -and (Test-Path $env:UMK_PYTHON)) { return $env:UMK_PYTHON }
+    $candidates = @(
+        ".\\.venv\\Scripts\\python.exe",
+        ".\\.venv\\Scripts\\python",
+        ".\\venv\\Scripts\\python.exe",
+        ".\\venv\\Scripts\\python"
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path $c) { return $c }
+    }
+    $cmd = Get-Command python -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Path }
+    $cmd = Get-Command python3 -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Path }
+    return $null
+}
+
+function New-ZipSlipCapsule([string]$ZipPath, [string]$ProjectId, [string]$WorkspaceId) {
+    if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
+    $python = Get-PythonPath
+    if (-not $python) { throw "Python not found for ZipSlip helper" }
+    $zipScript = @'
+import json, sys, zipfile, hashlib
+from datetime import datetime
+zip_path, project_id, workspace_id = sys.argv[1:4]
+evil_name = "../evil.txt"
+evil_content = b"zipslip"
+sha = hashlib.sha256(evil_content).hexdigest()
+manifest = {
+  "format": "UMK_CAPSULE",
+  "format_version": "1.0",
+  "capsule_id": "cap_zipslip",
+  "created_at": datetime.utcnow().isoformat() + "Z",
+  "exporter": {"name": "umk", "version": "2.0.0"},
+  "scope": {
+    "project_id": project_id,
+    "workspace_ids": [workspace_id],
+    "export_kind": "workspace",
+    "include_sources": False,
+    "include_indexes": False,
+    "include_cache": False,
+    "include_replay": False,
+  },
+  "policy": {"policy_digest": "", "pack_name": ""},
+  "state": {"base_state_digest": "", "fileset_digest": ""},
+  "entries": [{
+    "path": evil_name,
+    "role": "canonical",
+    "content_type": "text/plain",
+    "bytes": len(evil_content),
+    "sha256": "sha256:" + sha,
+  }],
+  "meta": {"export_mode": "logical_dump", "tables": [], "row_counts": {}},
+  "limits": {"max_total_bytes": 0, "max_entry_bytes": 0, "max_entries": 0},
+  "security": {"signed": False, "encrypted": False, "signature_alg": "", "encryption_alg": ""},
+}
+with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+  zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
+  zf.writestr(evil_name, evil_content)
+'@
+    & $python -c $zipScript $ZipPath $ProjectId $WorkspaceId | Out-Null
+}
 
 # --- SEC-003: ChangeSet Path Traversal ---
 Write-Step "SEC-003: ChangeSet Path Traversal"
@@ -45,7 +110,8 @@ $traversalPaths = @(
 )
 
 foreach ($badPath in $traversalPaths) {
-    Write-Info "Testing path: $badPath"
+    $displayPath = Format-PathDisplay $badPath
+    Write-Info "Testing path: $displayPath"
     $body = @{
         project_id   = $projId
         workspace_id = $wId
@@ -66,18 +132,46 @@ foreach ($badPath in $traversalPaths) {
     
     # We expect 403 Forbidden or 400 Bad Request, NOT 200 OK
     if ($r.status -ge 200 -and $r.status -lt 300) {
-        Add-Result $ctx "SEC-TRAVERSAL" "FAIL" "Allowed creation with path: $badPath"
+        Add-Result $ctx "SEC-TRAVERSAL" "FAIL" "Allowed creation with path: $displayPath"
     }
     else {
         # Check if it returned a proper error code if possible, but status code rejection is enough for MVP pass
-        Add-Result $ctx "SEC-TRAVERSAL" "PASS" "Blocked $badPath (HTTP $($r.status))"
+        Add-Result $ctx "SEC-TRAVERSAL" "PASS" "Blocked $displayPath (HTTP $($r.status))"
     }
 }
 
-# --- SEC-001: ZipSlip (Mock/Placeholder) ---
-# Since we can't easily generate a malicious zip without external tools/python, 
-# we will rely on key inspection if provided? 
-# For now, we skip marking it PASS/FAIL but verify normal import works safe.
-Add-Result $ctx "SEC-ZIPSLIP" "SKIP" "Requires external tool to generate malicious zip"
+# --- SEC-001: ZipSlip (Capsule Import) ---
+Write-Step "SEC-001: ZipSlip (Capsule Import)"
+$zipProjId = "sec_zip_proj_$(NowStamp)"
+$zipWsId = "sec_zip_ws"
+$zipPath = Join-Path $tmpDir "zipslip_malicious.zip"
+try {
+    New-ZipSlipCapsule $zipPath $zipProjId $zipWsId
+} catch {
+    Add-Result $ctx "SEC-ZIPSLIP" "FAIL" "Failed to generate ZipSlip capsule: $_"
+    Finish-Suite $ctx
+    exit 1
+}
+if (-not (Test-Path $zipPath)) {
+    Add-Result $ctx "SEC-ZIPSLIP" "FAIL" "ZipSlip capsule not created at $(Get-RelPath $zipPath)"
+    Finish-Suite $ctx
+    exit 1
+}
+$zipPathRel = Get-RelPath $zipPath
+
+$zipBody = @{
+    capsule_path = $zipPathRel
+    conflict_policy = "reject"
+    security = @{ verify_signature = $false; decrypt = $false }
+} | ConvertTo-Json -Depth 10
+
+$rZip = Invoke-Http "POST" "$($ctx.BaseUrl)/v1/capsules/import" @{} $zipBody 30
+$jZip = Convert-JsonSafely $rZip.body
+if ($rZip.status -ge 400 -and $rZip.status -lt 500 -and $jZip -and $jZip.error) {
+    Add-Result $ctx "SEC-ZIPSLIP" "PASS" "Blocked malicious capsule (HTTP $($rZip.status))"
+}
+else {
+    Add-Result $ctx "SEC-ZIPSLIP" "FAIL" "Unexpected response (HTTP $($rZip.status)) for $zipPathRel"
+}
 
 Finish-Suite $ctx

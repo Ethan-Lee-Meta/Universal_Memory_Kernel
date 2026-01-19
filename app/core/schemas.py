@@ -359,8 +359,8 @@ class TimeRange(BaseModel):
 class SearchFilters(BaseModel):
     object_types: List[ObjectType]
     kinds: List[str]
-    scope: Optional[str]
-    time: Optional[TimeRange]
+    scope: Optional[str] = None
+    time: Optional[TimeRange] = None
 
 class SearchOptions(BaseModel):
     mode: SearchMode

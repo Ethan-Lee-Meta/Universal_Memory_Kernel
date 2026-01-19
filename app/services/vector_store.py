@@ -4,7 +4,7 @@ Supports pluggable backends: simple numpy-based, SQLite extension, or external.
 """
 import json
 import hashlib
-import struct
+import tempfile
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import List, Tuple, Optional, Dict, Any
@@ -49,10 +49,17 @@ class SimpleVectorStore(VectorStoreAdapter):
     Persists to JSON file for durability.
     """
     
-    def __init__(self, storage_path: Path):
-        self.storage_path = storage_path
-        self.storage_path.mkdir(parents=True, exist_ok=True)
-        self.index_file = self.storage_path / "vectors.json"
+    def __init__(self, storage_path: Path | None = None, *, dimension: int | None = None):
+        self.dimension = int(dimension) if dimension is not None else 0
+        if storage_path is None:
+            self._persist = False
+            self.storage_path = Path(tempfile.mkdtemp(prefix="umk_vec_"))
+            self.index_file = None
+        else:
+            self._persist = True
+            self.storage_path = storage_path
+            self.storage_path.mkdir(parents=True, exist_ok=True)
+            self.index_file = self.storage_path / "vectors.json"
         self.vectors: Dict[str, Dict[str, Any]] = {}
         self._load()
         self._numpy_available = self._check_numpy()
@@ -68,7 +75,7 @@ class SimpleVectorStore(VectorStoreAdapter):
     
     def _load(self):
         """Load vectors from disk."""
-        if self.index_file.exists():
+        if self._persist and self.index_file and self.index_file.exists():
             try:
                 data = json.loads(self.index_file.read_text(encoding="utf-8"))
                 self.vectors = data.get("vectors", {})
@@ -79,6 +86,8 @@ class SimpleVectorStore(VectorStoreAdapter):
     
     def _save(self):
         """Persist vectors to disk."""
+        if not self._persist or not self.index_file:
+            return
         try:
             self.index_file.write_text(
                 json.dumps({"vectors": self.vectors}, ensure_ascii=False),
@@ -102,6 +111,8 @@ class SimpleVectorStore(VectorStoreAdapter):
     
     def upsert(self, embedding_id: str, vector: List[float], metadata: Dict[str, Any]) -> bool:
         """Insert or update a vector with metadata."""
+        if not self.dimension:
+            self.dimension = len(vector)
         self.vectors[embedding_id] = {
             "vector": vector,
             "metadata": metadata
@@ -159,12 +170,23 @@ class EmbeddingService:
     Supports multiple backends with graceful fallback.
     """
     
-    def __init__(self, model_name: str = "all-MiniLM-L6-v2"):
+    def __init__(
+        self,
+        model_name: str = "all-MiniLM-L6-v2",
+        *,
+        use_model: bool = True,
+        dimension: int | None = None,
+    ):
         self.model_name = model_name
         self.model = None
         self.dim = 384  # Default dimension for MiniLM
+        if dimension is not None:
+            self.dim = int(dimension)
         import os
-        if os.environ.get("UMK_MOCK_EMBEDDINGS"):
+        if not use_model:
+            self._available = True
+            logger.info("Embeddings model disabled; using hash fallback")
+        elif os.environ.get("UMK_MOCK_EMBEDDINGS"):
             self.model = None
             self._available = True
             logger.info("Mock embeddings enabled by environment variable")
@@ -220,9 +242,11 @@ class EmbeddingService:
         result = []
         for i in range(0, self.dim, 4):
             idx = i % 32
-            val = struct.unpack(">f", h[idx:idx+4])[0] if idx + 4 <= 32 else 0.0
-            # Normalize to [-1, 1] range
-            result.append((val % 2.0) - 1.0)
+            if idx + 4 <= 32:
+                val = int.from_bytes(h[idx:idx + 4], "big")
+                result.append((val / 0xFFFFFFFF) * 2.0 - 1.0)
+            else:
+                result.append(0.0)
         return result[:self.dim]
     
     def is_available(self) -> bool:

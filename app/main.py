@@ -6,7 +6,10 @@ Core endpoint logic has been extracted to individual router modules.
 """
 from __future__ import annotations
 
+import os
 import time
+import traceback
+from pathlib import Path
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
@@ -40,8 +43,36 @@ from .routers import (
     replay_router,
 )
 
+def _default_log_file() -> str:
+    raw = os.environ.get("UMK_LOG_FILE", "").strip()
+    if raw:
+        return raw
+    umk_root = os.environ.get("UMK_ROOT", "").strip()
+    if umk_root:
+        return str(Path(umk_root) / "logs" / "umk.jsonl")
+    return str(Path("logs") / "umk.jsonl")
+
+
+def _global_error_log_path() -> Path:
+    raw = os.environ.get("UMK_GLOBAL_ERROR_LOG", "").strip()
+    path = Path(raw) if raw else (Path("logs") / "umk_global_error.log")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _rel_path(path: Path) -> str:
+    if not path:
+        return ""
+    if not path.is_absolute():
+        return str(path)
+    try:
+        return str(path.relative_to(Path.cwd()))
+    except ValueError:
+        return str(path)
+
+
 # Setup structured logging
-setup_logging(json_format=True, level="INFO")
+setup_logging(json_format=True, level="INFO", log_file=_default_log_file())
 logger = get_logger("umk.api")
 
 
@@ -51,14 +82,14 @@ async def lifespan(app: FastAPI):
     # Startup
     logger.info("UMK starting up...")
     s = load_settings()
-    logger.info(f"UMK_ROOT: {s.umk_root}")
+    logger.info(f"UMK_ROOT: {_rel_path(s.umk_root)}")
     
     # Ensure directory structure
     ensure_umk_root_layout(s.umk_root)
     
     # Run migrations
     db_path = migrate(s.umk_root)
-    logger.info(f"Database migrated: {db_path}")
+    logger.info(f"Database migrated: {_rel_path(db_path)}")
     
     # Initialize connection pool
     init_pool(db_path, min_connections=2, max_connections=10)
@@ -92,13 +123,16 @@ app = FastAPI(
 )
 
 
+@app.get("/", include_in_schema=False)
+async def root_info():
+    """Provide basic API metadata for discoverability tests."""
+    return {"name": app.title, "version": app.version}
+
+
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    import traceback
     err_msg = "".join(traceback.format_exception(None, exc, exc.__traceback__))
-    import traceback
-    err_msg = "".join(traceback.format_exception(None, exc, exc.__traceback__))
-    with open("E:/umk_global_error.log", "a", encoding="utf-8") as f:
+    with _global_error_log_path().open("a", encoding="utf-8") as f:
         f.write(f"Global Error: {exc}\n{err_msg}\n")
     
     return error_envelope(

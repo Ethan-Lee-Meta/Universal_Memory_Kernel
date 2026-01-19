@@ -9,10 +9,13 @@ Set-Location $ProjectDir
 
 # Set default environment
 if (-not (Test-Path Env:UMK_ROOT)) {
-    $Env:UMK_ROOT = Join-Path $ProjectDir "umk_data"
+    $Env:UMK_ROOT = ".\umk_data"
 }
 if (-not (Test-Path Env:UMK_PORT)) {
     $Env:UMK_PORT = "7000"
+}
+if (-not (Test-Path Env:UMK_LOG_FILE)) {
+    $Env:UMK_LOG_FILE = Join-Path $Env:UMK_ROOT "logs\umk.jsonl"
 }
 
 Write-Host "Starting UMK API Server..."

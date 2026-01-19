@@ -19,6 +19,78 @@ import time
 import hashlib
 import threading
 import sqlite3
+from typing import Optional
+
+DEFAULT_SEARCH_FILTERS = {"object_types": ["chunk"], "kinds": ["text"]}
+DEFAULT_CONTEXTPACK_TASK = {
+    "mode": "general",
+    "instruction": "test",
+    "constraints": [],
+    "tooling_needed": False,
+}
+DEFAULT_CONTEXTPACK_OPTIONS = {
+    "deep_retrieve": {"enabled": False},
+    "graph_expand": {"enabled": False},
+}
+
+
+def build_search_payload(
+    project_id: str,
+    workspace_id: str,
+    *,
+    query: str = "test",
+    mode: str = "lex",
+    top_k: int = 5,
+    filters: Optional[dict] = None,
+    options_extra: Optional[dict] = None,
+):
+    filters_payload = (filters or DEFAULT_SEARCH_FILTERS).copy()
+    options_payload = {"mode": mode, "top_k": top_k}
+    if options_extra:
+        options_payload.update(options_extra)
+    return {
+        "project_id": project_id,
+        "workspace_id": workspace_id,
+        "query": query,
+        "filters": filters_payload,
+        "options": options_payload,
+    }
+
+
+def post_search(client, project_id, workspace_id, **kwargs):
+    return client.post("/v1/search", json=build_search_payload(project_id, workspace_id, **kwargs))
+
+
+def build_contextpack_payload(
+    project_id: str,
+    workspace_id: str,
+    policy_id: str,
+    *,
+    query: str = "test",
+    budget: Optional[dict] = None,
+    task_extra: Optional[dict] = None,
+    options_extra: Optional[dict] = None,
+):
+    budget_payload = budget or {"max_tokens": 1000}
+    task_payload = DEFAULT_CONTEXTPACK_TASK.copy()
+    if task_extra:
+        task_payload.update(task_extra)
+    options_payload = DEFAULT_CONTEXTPACK_OPTIONS.copy()
+    if options_extra:
+        options_payload.update(options_extra)
+    return {
+        "project_id": project_id,
+        "workspace_id": workspace_id,
+        "policy_id": policy_id,
+        "query": query,
+        "budget": budget_payload,
+        "task": task_payload,
+        "options": options_payload,
+    }
+
+
+def post_contextpack(client, project_id, workspace_id, policy_id, **kwargs):
+    return client.post("/v1/contextpacks", json=build_contextpack_payload(project_id, workspace_id, policy_id, **kwargs))
 
 
 # =============================================================================
@@ -180,11 +252,28 @@ class TestVectorStore:
     
     def test_vector_store_upsert_and_search(self):
         """Vector store upsert and search works."""
-        pytest.skip("SimpleVectorStore.upsert signature differs from expected")
+        import tempfile
+        from pathlib import Path
+        from app.services.vector_store import SimpleVectorStore
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = SimpleVectorStore(Path(tmpdir))
+            store.upsert("vec_a", [1.0, 0.0], {"label": "a"})
+            store.upsert("vec_b", [0.0, 1.0], {"label": "b"})
+            results = store.search([1.0, 0.0], top_k=1)
+            assert results
+            assert results[0][0] == "vec_a"
     
     def test_vector_store_delete(self):
         """Vector store delete works."""
-        pytest.skip("SimpleVectorStore.delete not implemented")
+        import tempfile
+        from pathlib import Path
+        from app.services.vector_store import SimpleVectorStore
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = SimpleVectorStore(Path(tmpdir))
+            store.upsert("vec_a", [1.0, 0.0], {"label": "a"})
+            assert store.delete("vec_a") is True
+            assert store.delete("vec_a") is False
+            assert store.count() == 0
     
     def test_embedding_service_hash_fallback(self):
         """EmbeddingService falls back to hash."""
@@ -242,11 +331,13 @@ class TestLexSearch:
     
     def test_load_chunk_rows_empty_list(self, db_connection):
         """Loading empty chunk ID list returns empty."""
-        pytest.skip("load_chunk_rows not exported from lex_search")
+        from app.services.lex_search import load_chunk_rows
+        assert load_chunk_rows(db_connection, []) == {}
     
     def test_load_chunk_rows_nonexistent(self, db_connection):
         """Loading nonexistent chunk IDs returns empty."""
-        pytest.skip("load_chunk_rows not exported from lex_search")
+        from app.services.lex_search import load_chunk_rows
+        assert load_chunk_rows(db_connection, ["chunk_missing"]) == {}
 
 
 @pytest.mark.unit
@@ -361,13 +452,12 @@ class TestG1Evidence:
     
     def test_g1_005_fts_search(self, client, test_workspace, test_source):
         """G1-005: FTS search works."""
-        response = client.post("/v1/search", json={
-            "project_id": test_workspace["project_id"],
-            "workspace_id": test_workspace["workspace_id"],
-            "query": "test",
-            "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-            "options": {"mode": "lex", "top_k": 5}
-        })
+        response = post_search(
+            client,
+            test_workspace["project_id"],
+            test_workspace["workspace_id"],
+            query="test",
+        )
         assert response.status_code == 200
 
 
@@ -381,39 +471,41 @@ class TestG2Retrieval:
             json={"name": "isolated_ws", "mode": "interactive", "default_policy_id": "pol_default"})
         assert ws2_response.status_code == 200, f"Failed: {ws2_response.text}"
         ws2 = ws2_response.json()["data"]
-        response = client.post("/v1/search", json={
-            "project_id": test_project["project_id"],
-            "workspace_id": ws2["workspace_id"],
-            "query": "test fixture",
-            "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-            "options": {"mode": "lex", "top_k": 5}
-        })
+        response = post_search(
+            client,
+            test_project["project_id"],
+            ws2["workspace_id"],
+            query="test fixture",
+        )
         assert response.status_code == 200
         results = response.json()["data"].get("results", [])
         assert len(results) == 0 or all(r.get("workspace_id") != test_workspace["workspace_id"] for r in results if "workspace_id" in r)
     
     def test_g2_002_hybrid_degradation(self, client, test_workspace):
         """G2-002: Hybrid mode degrades gracefully."""
-        response = client.post("/v1/search", json={
-            "project_id": test_workspace["project_id"],
-            "workspace_id": test_workspace["workspace_id"],
-            "query": "test",
-            "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-            "options": {"mode": "hybrid", "top_k": 5, "include_debug": True}
-        })
+        response = post_search(
+            client,
+            test_workspace["project_id"],
+            test_workspace["workspace_id"],
+            mode="hybrid",
+            options_extra={"include_debug": True},
+        )
         assert response.status_code == 200
     
     def test_g2_008_sort_stability(self, client, test_workspace):
         """G2-008: Search results are stable."""
-        body = {
-            "project_id": test_workspace["project_id"],
-            "workspace_id": test_workspace["workspace_id"],
-            "query": "test",
-            "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-            "options": {"mode": "lex", "top_k": 10}
-        }
-        r1 = client.post("/v1/search", json=body)
-        r2 = client.post("/v1/search", json=body)
+        r1 = post_search(
+            client,
+            test_workspace["project_id"],
+            test_workspace["workspace_id"],
+            top_k=10,
+        )
+        r2 = post_search(
+            client,
+            test_workspace["project_id"],
+            test_workspace["workspace_id"],
+            top_k=10,
+        )
         ids1 = [r["chunk_id"] for r in r1.json()["data"].get("results", [])]
         ids2 = [r["chunk_id"] for r in r2.json()["data"].get("results", [])]
         assert ids1 == ids2
@@ -425,15 +517,12 @@ class TestG3ContextPack:
     
     def test_g3_001_structure_fixed(self, client, test_workspace, test_policy):
         """G3-001: ContextPack has fixed structure."""
-        response = client.post("/v1/contextpacks", json={
-            "project_id": test_workspace["project_id"],
-            "workspace_id": test_workspace["workspace_id"],
-            "policy_id": test_policy["policy_id"],
-            "query": "test",
-            "budget": {"max_tokens": 1000},
-            "task": {"mode": "general", "instruction": "test", "constraints": [], "tooling_needed": False},
-            "options": {"deep_retrieve": {"enabled": False}, "graph_expand": {"enabled": False}}
-        })
+        response = post_contextpack(
+            client,
+            test_workspace["project_id"],
+            test_workspace["workspace_id"],
+            test_policy["policy_id"],
+        )
         assert response.status_code == 200
         data = response.json()["data"]
         assert "digest" in data
@@ -441,32 +530,32 @@ class TestG3ContextPack:
     
     def test_g3_002_report_complete(self, client, test_workspace, test_policy):
         """G3-002: Report has required fields."""
-        response = client.post("/v1/contextpacks", json={
-            "project_id": test_workspace["project_id"],
-            "workspace_id": test_workspace["workspace_id"],
-            "policy_id": test_policy["policy_id"],
-            "query": "test",
-            "budget": {"max_tokens": 1000},
-            "task": {"mode": "general", "instruction": "test", "constraints": [], "tooling_needed": False},
-            "options": {"deep_retrieve": {"enabled": False}, "graph_expand": {"enabled": False}}
-        })
+        response = post_contextpack(
+            client,
+            test_workspace["project_id"],
+            test_workspace["workspace_id"],
+            test_policy["policy_id"],
+        )
         report = response.json()["data"].get("report", {})
         for field in ["policy_digest", "budget", "selected", "trimmed", "degraded"]:
             assert field in report
     
     def test_g3_004_digest_stability(self, client, test_workspace, test_policy):
         """G3-004: Same input produces same digest."""
-        body = {
-            "project_id": test_workspace["project_id"],
-            "workspace_id": test_workspace["workspace_id"],
-            "policy_id": test_policy["policy_id"],
-            "query": "stable query",
-            "budget": {"max_tokens": 1000},
-            "task": {"mode": "general", "instruction": "test", "constraints": [], "tooling_needed": False},
-            "options": {"deep_retrieve": {"enabled": False}, "graph_expand": {"enabled": False}}
-        }
-        r1 = client.post("/v1/contextpacks", json=body)
-        r2 = client.post("/v1/contextpacks", json=body)
+        r1 = post_contextpack(
+            client,
+            test_workspace["project_id"],
+            test_workspace["workspace_id"],
+            test_policy["policy_id"],
+            query="stable query",
+        )
+        r2 = post_contextpack(
+            client,
+            test_workspace["project_id"],
+            test_workspace["workspace_id"],
+            test_policy["policy_id"],
+            query="stable query",
+        )
         assert r1.json()["data"]["digest"] == r2.json()["data"]["digest"]
 
 
@@ -576,81 +665,73 @@ class TestInputBoundary:
     
     def test_b_inp_001_empty_query(self, client, test_workspace):
         """Empty query handled."""
-        response = client.post("/v1/search", json={
-            "project_id": test_workspace["project_id"],
-            "workspace_id": test_workspace["workspace_id"],
-            "query": "",
-            "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-            "options": {"mode": "lex", "top_k": 5}
-        })
+        response = post_search(
+            client,
+            test_workspace["project_id"],
+            test_workspace["workspace_id"],
+            query="",
+        )
         assert response.status_code in [200, 400]
     
     def test_b_inp_002_long_query(self, client, test_workspace):
         """Long query handled."""
-        response = client.post("/v1/search", json={
-            "project_id": test_workspace["project_id"],
-            "workspace_id": test_workspace["workspace_id"],
-            "query": "test " * 20000,
-            "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-            "options": {"mode": "lex", "top_k": 5}
-        })
+        response = post_search(
+            client,
+            test_workspace["project_id"],
+            test_workspace["workspace_id"],
+            query="test " * 20000,
+        )
         assert response.status_code in [200, 400, 413]
     
     def test_b_inp_003_unicode_query(self, client, test_workspace):
         """Unicode query handled."""
-        response = client.post("/v1/search", json={
-            "project_id": test_workspace["project_id"],
-            "workspace_id": test_workspace["workspace_id"],
-            "query": "测试 🎉 テスト",
-            "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-            "options": {"mode": "lex", "top_k": 5}
-        })
+        response = post_search(
+            client,
+            test_workspace["project_id"],
+            test_workspace["workspace_id"],
+            query="测试 🎉 テスト",
+        )
         assert response.status_code == 200
     
     def test_b_inp_004_top_k_zero(self, client, test_workspace):
         """top_k=0 handled."""
-        response = client.post("/v1/search", json={
-            "project_id": test_workspace["project_id"],
-            "workspace_id": test_workspace["workspace_id"],
-            "query": "test",
-            "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-            "options": {"mode": "lex", "top_k": 0}
-        })
+        response = post_search(
+            client,
+            test_workspace["project_id"],
+            test_workspace["workspace_id"],
+            top_k=0,
+        )
         assert response.status_code in [200, 400]
     
     def test_b_inp_005_top_k_over_limit(self, client, test_workspace):
         """top_k>200 capped."""
-        response = client.post("/v1/search", json={
-            "project_id": test_workspace["project_id"],
-            "workspace_id": test_workspace["workspace_id"],
-            "query": "test",
-            "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-            "options": {"mode": "lex", "top_k": 500}
-        })
+        response = post_search(
+            client,
+            test_workspace["project_id"],
+            test_workspace["workspace_id"],
+            top_k=500,
+        )
         assert response.status_code in [200, 400, 422]
     
     def test_b_inp_006_negative_budget(self, client, test_workspace, test_policy):
         """Negative budget rejected."""
-        response = client.post("/v1/contextpacks", json={
-            "project_id": test_workspace["project_id"],
-            "workspace_id": test_workspace["workspace_id"],
-            "policy_id": test_policy["policy_id"],
-            "query": "test",
-            "budget": {"max_tokens": -1},
-            "task": {"mode": "general", "instruction": "test", "constraints": [], "tooling_needed": False},
-            "options": {"deep_retrieve": {"enabled": False}, "graph_expand": {"enabled": False}}
-        })
+        response = post_contextpack(
+            client,
+            test_workspace["project_id"],
+            test_workspace["workspace_id"],
+            test_policy["policy_id"],
+            budget={"max_tokens": -1},
+        )
         assert response.status_code == 400
     
     def test_b_inp_007_empty_project_id(self, client):
         """Empty project_id rejected."""
-        response = client.post("/v1/search", json={
-            "project_id": "",
-            "workspace_id": "ws_test",
-            "query": "test",
-            "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-            "options": {"mode": "lex", "top_k": 5}
-        })
+        response = post_search(
+            client,
+            "",
+            "ws_test",
+            query="test",
+        )
         assert response.status_code in [400, 422]
 
 
@@ -669,13 +750,12 @@ class TestStateBoundary:
         ws_response = client.post(f"/v1/projects/{test_project['project_id']}/workspaces", 
             json={"name": "empty_ws", "mode": "interactive", "default_policy_id": "pol_default"})
         empty_ws = ws_response.json()["data"]
-        response = client.post("/v1/search", json={
-            "project_id": test_project["project_id"],
-            "workspace_id": empty_ws["workspace_id"],
-            "query": "anything",
-            "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-            "options": {"mode": "lex", "top_k": 5}
-        })
+        response = post_search(
+            client,
+            test_project["project_id"],
+            empty_ws["workspace_id"],
+            query="anything",
+        )
         assert response.status_code == 200
         assert len(response.json()["data"].get("results", [])) == 0
 
@@ -708,13 +788,12 @@ class TestConcurrencyBoundary:
         """Concurrent search works."""
         results = []
         def do_search():
-            response = client.post("/v1/search", json={
-                "project_id": test_workspace["project_id"],
-                "workspace_id": test_workspace["workspace_id"],
-                "query": "test",
-                "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-                "options": {"mode": "lex", "top_k": 5}
-            })
+            response = post_search(
+                client,
+                test_workspace["project_id"],
+                test_workspace["workspace_id"],
+                query="test",
+            )
             results.append(response.status_code)
         threads = [threading.Thread(target=do_search) for _ in range(5)]
         for t in threads:
@@ -731,16 +810,13 @@ class TestCapacityBoundary:
     
     def test_b_cap_003_large_contextpack(self, client, test_workspace, test_policy):
         """Large contextpack builds."""
-        response = client.post("/v1/contextpacks", json={
-            "project_id": test_workspace["project_id"],
-            "workspace_id": test_workspace["workspace_id"],
-            "policy_id": test_policy["policy_id"],
-            "policy_id": test_policy["policy_id"],
-            "query": "test",
-            "budget": {"max_tokens": 100000},
-            "task": {"mode": "general", "instruction": "test", "constraints": [], "tooling_needed": False},
-            "options": {"deep_retrieve": {"enabled": False}, "graph_expand": {"enabled": False}}
-        })
+        response = post_contextpack(
+            client,
+            test_workspace["project_id"],
+            test_workspace["workspace_id"],
+            test_policy["policy_id"],
+            budget={"max_tokens": 100000},
+        )
         assert response.status_code == 200
 
 
@@ -761,9 +837,13 @@ class TestResponseEnvelope:
     
     def test_c_env_002_error_envelope(self, client):
         """Error has request_id and error."""
-        response = client.post("/v1/search", json={
-            "project_id": "", "workspace_id": "", "query": "", "filters": {"object_types": [], "kinds": []}, "options": {"mode": "lex"}
-        })
+        response = post_search(
+            client,
+            "",
+            "",
+            query="",
+            filters={"object_types": [], "kinds": []},
+        )
         if response.status_code >= 400:
             body = response.json()
             assert "request_id" in body
@@ -838,13 +918,12 @@ class TestSchemaConsistency:
     
     def test_c_schema_003_search_response(self, client, test_workspace):
         """Search returns results structure."""
-        response = client.post("/v1/search", json={
-            "project_id": test_workspace["project_id"],
-            "workspace_id": test_workspace["workspace_id"],
-            "query": "test",
-            "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-            "options": {"mode": "lex", "top_k": 5}
-        })
+        response = post_search(
+            client,
+            test_workspace["project_id"],
+            test_workspace["workspace_id"],
+            query="test",
+        )
         data = response.json().get("data", response.json())
         assert "results" in data or "mode" in data
 
@@ -915,15 +994,18 @@ class TestSortStability:
     
     def test_d_sort_001_search_stable(self, client, test_workspace):
         """Search results are deterministic."""
-        body = {
-            "project_id": test_workspace["project_id"],
-            "workspace_id": test_workspace["workspace_id"],
-            "query": "test",
-            "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-            "options": {"mode": "lex", "top_k": 10}
-        }
-        r1 = client.post("/v1/search", json=body)
-        r2 = client.post("/v1/search", json=body)
+        r1 = post_search(
+            client,
+            test_workspace["project_id"],
+            test_workspace["workspace_id"],
+            top_k=10,
+        )
+        r2 = post_search(
+            client,
+            test_workspace["project_id"],
+            test_workspace["workspace_id"],
+            top_k=10,
+        )
         results1 = [r.get("chunk_id") for r in r1.json()["data"].get("results", [])]
         results2 = [r.get("chunk_id") for r in r2.json()["data"].get("results", [])]
         assert results1 == results2
@@ -960,13 +1042,12 @@ class TestInputValidation:
     def test_s_inj_001_sql_injection_query(self, client, test_workspace):
         """SQL injection in query is safe."""
         for query in ["'; DROP TABLE project; --", "1' OR '1'='1"]:
-            response = client.post("/v1/search", json={
-                "project_id": test_workspace["project_id"],
-                "workspace_id": test_workspace["workspace_id"],
-                "query": query,
-                "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-                "options": {"mode": "lex", "top_k": 5}
-            })
+            response = post_search(
+                client,
+                test_workspace["project_id"],
+                test_workspace["workspace_id"],
+                query=query,
+            )
             assert response.status_code in [200, 400]
     
     def test_s_inj_002_sql_injection_ids(self, client):
@@ -1008,13 +1089,13 @@ class TestAuthorization:
         })
         assert ws2_resp.status_code == 200
         ws2 = ws2_resp.json()["data"]
-        response = client.post("/v1/search", json={
-            "project_id": test_project["project_id"],
-            "workspace_id": ws2["workspace_id"],
-            "query": test_source.get("content", "test"),
-            "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-            "options": {"mode": "lex", "top_k": 10}
-        })
+        response = post_search(
+            client,
+            test_project["project_id"],
+            ws2["workspace_id"],
+            query=test_source.get("content", "test"),
+            top_k=10,
+        )
         assert response.status_code == 200
 
 
@@ -1077,13 +1158,12 @@ class TestConcurrency:
         """Concurrent reads work."""
         results = []
         def do_search():
-            results.append(client.post("/v1/search", json={
-                "project_id": test_workspace["project_id"],
-                "workspace_id": test_workspace["workspace_id"],
-                "query": "test",
-                "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-                "options": {"mode": "lex", "top_k": 5}
-            }).status_code)
+            results.append(post_search(
+                client,
+                test_workspace["project_id"],
+                test_workspace["workspace_id"],
+                query="test",
+            ).status_code)
         threads = [threading.Thread(target=do_search) for _ in range(10)]
         for t in threads:
             t.start()
@@ -1133,13 +1213,12 @@ class TestLatencyBaseline:
         latencies = []
         for _ in range(5):
             start = time.perf_counter()
-            client.post("/v1/search", json={
-                "project_id": test_workspace["project_id"],
-                "workspace_id": test_workspace["workspace_id"],
-                "query": "test",
-                "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-                "options": {"mode": "lex", "top_k": 10}
-            })
+            post_search(
+                client,
+                test_workspace["project_id"],
+                test_workspace["workspace_id"],
+                top_k=10,
+            )
             latencies.append((time.perf_counter() - start) * 1000)
         assert sum(latencies) / len(latencies) < 500
     
@@ -1236,13 +1315,13 @@ class TestErrorTracking:
     
     def test_o_err_001_error_has_request_id(self, client):
         """Error has request_id."""
-        body = client.post("/v1/search", json={
-            "project_id": "", 
-            "workspace_id": "", 
-            "query": "",
-            "filters": {"object_types": [], "kinds": []},
-            "options": {"mode": "lex"}
-        }).json()
+        body = post_search(
+            client,
+            "",
+            "",
+            query="",
+            filters={"object_types": [], "kinds": []},
+        ).json()
         assert "request_id" in body
 
 
@@ -1256,9 +1335,13 @@ class TestErrorMessageQuality:
     
     def test_u_err_001_validation_error_actionable(self, client):
         """Validation errors are actionable."""
-        response = client.post("/v1/search", json={
-            "project_id": "", "workspace_id": "", "query": "", "filters": {"object_types": [], "kinds": []}, "options": {"mode": "lex"}
-        })
+        response = post_search(
+            client,
+            "",
+            "",
+            query="",
+            filters={"object_types": [], "kinds": []},
+        )
         if response.status_code == 400:
             assert len(response.json().get("error", {}).get("message", "")) > 10
 
@@ -1270,14 +1353,12 @@ class TestEncodingSupport:
     def test_u_enc_001_unicode_query(self, client, test_workspace):
         """Unicode in query works."""
         for query in ["测试中文", "テスト日本語", "🎉 emoji 🚀"]:
-            assert client.post("/v1/search", json={
-                "project_id": test_workspace["project_id"],
-                "workspace_id": test_workspace["workspace_id"],
-                "query": query,
-                "query": query,
-                "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-                "options": {"mode": "lex", "top_k": 5}
-            }).status_code == 200
+            assert post_search(
+                client,
+                test_workspace["project_id"],
+                test_workspace["workspace_id"],
+                query=query,
+            ).status_code == 200
     
     def test_u_enc_002_unicode_content(self, client, test_project, test_workspace):
         """Unicode content can be stored."""
@@ -1371,23 +1452,22 @@ class TestFullPipeline:
         # Ingest
         assert client.post(f"/v1/sources/{src['source_id']}/ingest", json={"options": {"max_chars": 1000}}).status_code == 200
         # Search
-        assert client.post("/v1/search", json={
-            "project_id": proj["project_id"],
-            "workspace_id": ws["workspace_id"],
-            "query": "Python",
-            "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-            "options": {"mode": "lex", "top_k": 10}
-        }).status_code == 200
+        assert post_search(
+            client,
+            proj["project_id"],
+            ws["workspace_id"],
+            query="Python",
+            top_k=10,
+        ).status_code == 200
         # ContextPack
-        ctx = client.post("/v1/contextpacks", json={
-            "project_id": proj["project_id"],
-            "workspace_id": ws["workspace_id"],
-            "policy_id": pol["policy_id"],
-            "query": "Python",
-            "budget": {"max_tokens": 1000},
-            "task": {"mode": "general", "instruction": "test", "constraints": [], "tooling_needed": False},
-            "options": {"deep_retrieve": {"enabled": False}, "graph_expand": {"enabled": False}}
-        })
+        ctx = post_contextpack(
+            client,
+            proj["project_id"],
+            ws["workspace_id"],
+            pol["policy_id"],
+            query="Python",
+            budget={"max_tokens": 1000},
+        )
         assert ctx.status_code == 200
         assert "digest" in ctx.json().get("data", {})
 
@@ -1398,14 +1478,13 @@ class TestRegressionBugs:
     
     def test_reg_001_empty_search_no_crash(self, client, test_workspace):
         """Empty search doesn't crash."""
-        assert client.post("/v1/search", json={
-            "project_id": test_workspace["project_id"],
-            "workspace_id": test_workspace["workspace_id"],
-            "query": "",
-            "query": "",
-            "filters": {"object_types": ["chunk"], "kinds": ["text"]},
-            "options": {"mode": "lex", "top_k": 5}
-        }).status_code in [200, 400]
+        assert post_search(
+            client,
+            test_workspace["project_id"],
+            test_workspace["workspace_id"],
+            query="",
+            top_k=5,
+        ).status_code in [200, 400]
     
     def test_reg_002_special_chars_content(self, client, test_project, test_workspace):
         """Special chars don't break ingest."""

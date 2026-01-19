@@ -17,11 +17,28 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path $MyInvocation.MyCommand.Path
+$RepoRoot = Split-Path -Parent $ScriptDir
+
+function Get-RelPath([string]$p) {
+    if (-not $p) { return $p }
+    try {
+        $root = (Resolve-Path $RepoRoot).Path.TrimEnd("\", "/")
+        $abs = (Resolve-Path $p).Path
+        $rootUri = New-Object System.Uri(($root + [IO.Path]::DirectorySeparatorChar))
+        $pathUri = New-Object System.Uri($abs)
+        $rel = $rootUri.MakeRelativeUri($pathUri).ToString()
+        $rel = [System.Uri]::UnescapeDataString($rel)
+        return $rel -replace "/", [IO.Path]::DirectorySeparatorChar
+    }
+    catch {
+        return $p
+    }
+}
 
 # --- Setup Shared Output ---
 if (-not $OutDir) {
     if ($UmkRoot) {
-        $OutDir = Join-Path (Resolve-Path $UmkRoot).Path "out\suite_run_$(Get-Date -Format 'yyyyMMdd_HHmmss')"
+        $OutDir = Join-Path $UmkRoot "out\suite_run_$(Get-Date -Format 'yyyyMMdd_HHmmss')"
     }
     else {
         $OutDir = Join-Path $PWD "out\suite_run_$(Get-Date -Format 'yyyyMMdd_HHmmss')"
@@ -32,7 +49,7 @@ if (-not (Test-Path $OutDir)) { New-Item -ItemType Directory -Force -Path $OutDi
 
 Write-Host "=== UMK MASTER TEST HARNESS ===" -ForegroundColor Cyan
 Write-Host "BaseUrl: $BaseUrl"
-Write-Host "OutDir:  $OutDir"
+Write-Host "OutDir:  $(Get-RelPath $OutDir)"
 Write-Host ""
 
 $suites = @(

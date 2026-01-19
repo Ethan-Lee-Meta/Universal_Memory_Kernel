@@ -16,7 +16,7 @@ from ..db.conn import connect
 from ..core.response import error_envelope, success_envelope
 from ..dependencies import get_idempotency_key
 from ..services.idempotency import check_idempotency, store_idempotency
-from ..services.policy_store import DEFAULT_PROJECT_ID
+from ..services.policy_store import DEFAULT_PROJECT_ID, DEFAULT_WORKSPACE_ID, ensure_policy_row
 
 router = APIRouter(prefix="/v1", tags=["Projects"])
 
@@ -90,6 +90,12 @@ def create_project(request: Request, body: CreateProjectRequest):
         con.execute(
             "INSERT INTO project(project_id, name, domain, default_policy_id, created_at, updated_at) VALUES(?,?,?,?,?,?);",
             (project_id, body.name, body.domain.value, body.default_policy_id, now, now),
+        )
+        ensure_policy_row(
+            con,
+            body.default_policy_id,
+            DEFAULT_PROJECT_ID,
+            DEFAULT_WORKSPACE_ID,
         )
         con.commit()
     except Exception as e:

@@ -2,6 +2,8 @@
 ChangeSets router (Strictly aligned with OpenAPI v2 + Contract Addendum)
 """
 import json
+import os
+from pathlib import Path
 from typing import Any, Dict, List
 
 from fastapi import APIRouter, Request, Response
@@ -27,7 +29,9 @@ from ..services.run_service import record_run
 import logging
 debug_logger = logging.getLogger("umk.debug.changesets")
 debug_logger.setLevel(logging.INFO)
-debug_handler = logging.FileHandler("E:/umk_debug_changesets.log", encoding="utf-8")
+debug_log_path = os.environ.get("UMK_CHANGESET_DEBUG_LOG", "logs/umk_debug_changesets.log")
+Path(debug_log_path).parent.mkdir(parents=True, exist_ok=True)
+debug_handler = logging.FileHandler(debug_log_path, encoding="utf-8")
 debug_logger.addHandler(debug_handler)
 # --------------------
 

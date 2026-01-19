@@ -58,6 +58,10 @@ class SchemaPlugin(Plugin):
         Each dict: {predicate: str, source_types: [...], target_types: [...]}
         """
         pass
+
+    def get_relations(self) -> List[Dict[str, Any]]:
+        """Backwards-compatible alias for relation definitions."""
+        return self.get_relation_types()
     
     def validate_entity(self, entity_type: str, props: Dict) -> bool:
         """Validate entity against schema."""

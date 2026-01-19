@@ -38,21 +38,78 @@ class BudgetExceeded(Exception):
     available: int
 
 
-def build_contextpack(
-    con: sqlite3.Connection,
+def _section_token_estimate(section: Dict[str, Any]) -> int:
+    if "token_estimate" in section and section["token_estimate"] is not None:
+        try:
+            return int(section["token_estimate"])
+        except (TypeError, ValueError):
+            return 0
+    content = section.get("content")
+    if isinstance(content, str):
+        return estimate_tokens(content)
+    return 0
+
+
+def _build_contextpack_simple(
     *,
-    umk_root,
-    project_id: str,
-    workspace_id: str,
-    policy_id: str,
-    policy_digest: str,
-    task: Dict[str, Any],
-    query: str,
-    max_tokens: int,
-    options: Dict[str, Any],
-    vector_enabled: bool,
-    deep_enabled: bool,
-    graph_enabled: bool,
+    sections: List[Dict[str, Any]],
+    policy: Dict[str, Any],
+    budget: Dict[str, Any],
+) -> Dict[str, Any]:
+    max_tokens = int((budget or {}).get("max_tokens") or 0)
+    total_tokens = sum(_section_token_estimate(s) for s in sections)
+    if max_tokens and total_tokens > max_tokens:
+        raise BudgetExceeded(required=total_tokens, available=max_tokens)
+    pack = {"sections": sections}
+    allocations = []
+    for idx, section in enumerate(sections):
+        section_id = section.get("id") or section.get("title") or f"section_{idx}"
+        tokens = _section_token_estimate(section)
+        allocations.append({
+            "section": section_id,
+            "budget_tokens": tokens,
+            "used_tokens": tokens,
+        })
+    report = {
+        "budget": {
+            "max_tokens": max_tokens,
+            "estimated_tokens": total_tokens,
+        },
+        "allocations": allocations,
+        "selected": [],
+        "trimmed": [],
+        "degraded": False,
+        "degraded_reasons": [],
+        "token_estimator_version": "heuristic-len-v1",
+        "stats": {
+            "candidates_total": 0,
+            "selected_total": 0,
+            "token_estimate_total": total_tokens,
+        },
+    }
+    digest_payload = _canonical_json(pack) + _canonical_json(report) + _canonical_json(policy or {})
+    digest = hashlib.sha256(digest_payload.encode("utf-8")).hexdigest()
+    return {"digest": digest, "report": report, "pack": pack}
+
+
+def build_contextpack(
+    con: sqlite3.Connection | None = None,
+    *,
+    umk_root=None,
+    project_id: str | None = None,
+    workspace_id: str | None = None,
+    policy_id: str | None = None,
+    policy_digest: str | None = None,
+    task: Dict[str, Any] | None = None,
+    query: str | None = None,
+    max_tokens: int | None = None,
+    options: Dict[str, Any] | None = None,
+    vector_enabled: bool = False,
+    deep_enabled: bool = False,
+    graph_enabled: bool = False,
+    sections: List[Dict[str, Any]] | None = None,
+    policy: Dict[str, Any] | None = None,
+    budget: Dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
     """
     Minimal, Gate-aligned ContextPack builder.
@@ -62,6 +119,20 @@ def build_contextpack(
     - Required report keys for strict runner
     - Budget enforcement: exceed => raise BudgetExceeded
     """
+    if con is None:
+        if sections is None:
+            sections = []
+        return _build_contextpack_simple(
+            sections=sections,
+            policy=policy or {},
+            budget=budget or {},
+        )
+
+    task = task or {}
+    options = options or {}
+    query = query or ""
+    max_tokens = int(max_tokens or 0)
+
     task_mode_raw = task.get("mode", "")
     if isinstance(task_mode_raw, Enum):
         task_mode = task_mode_raw.value

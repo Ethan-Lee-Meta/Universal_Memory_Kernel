@@ -53,19 +53,22 @@ if ($r.status -eq 200) {
     
     # $logFile = ... (Unavailable via BaseUrl)
     # Assuming UMK_ROOT/logs/umk.jsonl or logs/umk.jsonl relative to cwd?
-    $logFileMock = Join-Path (Get-Abs $UmkRoot) "logs\umk.jsonl"
-    
-    if (Test-Path $logFileMock) {
-        $found = Select-String -Pattern $traceId -Path $logFileMock
-        if ($found) {
-            Add-Result $ctx "OBS-LOG-TRACE" "PASS" "Found traceId $traceId in $logFileMock"
+    $logFilePath = Join-Path (Get-Abs $UmkRoot) "logs\umk.jsonl"
+    $deadline = (Get-Date).AddSeconds(5)
+    $found = $false
+    while ((Get-Date) -lt $deadline) {
+        if (Test-Path $logFilePath) {
+            $found = Select-String -Pattern $traceId -Path $logFilePath -SimpleMatch -Quiet
+            if ($found) { break }
         }
-        else {
-            Add-Result $ctx "OBS-LOG-TRACE" "FAIL" "TraceId $traceId NOT found in $logFileMock"
-        }
+        Start-Sleep -Milliseconds 200
+    }
+
+    if ($found) {
+        Add-Result $ctx "OBS-LOG-TRACE" "PASS" "Found traceId $traceId in $(Get-RelPath $logFilePath)"
     }
     else {
-        Add-Result $ctx "OBS-LOG-TRACE" "SKIP" "Log file not found at $logFileMock"
+        Add-Result $ctx "OBS-LOG-TRACE" "FAIL" "TraceId $traceId NOT found in $(Get-RelPath $logFilePath)"
     }
 }
 

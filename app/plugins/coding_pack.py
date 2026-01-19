@@ -10,6 +10,25 @@ from .base import (
 import re
 
 
+def _normalize_budget_inputs(total_tokens: Any, task_type: Any, context: Dict[str, Any]) -> tuple[int, str]:
+    ctx = context or {}
+    max_tokens = total_tokens
+    if isinstance(total_tokens, dict):
+        max_tokens = total_tokens.get("max_tokens") or total_tokens.get("maxTokens") or total_tokens.get("tokens")
+    try:
+        max_tokens = int(max_tokens)
+    except (TypeError, ValueError):
+        max_tokens = 0
+    normalized_task = task_type if isinstance(task_type, str) else ""
+    if not normalized_task and isinstance(task_type, dict):
+        normalized_task = str(task_type.get("mode") or task_type.get("task_type") or "")
+    if not normalized_task:
+        normalized_task = str(ctx.get("mode") or ctx.get("task_type") or "")
+    if not normalized_task:
+        normalized_task = "general"
+    return max_tokens, normalized_task
+
+
 class CodingSchemaPlugin(SchemaPlugin):
     """Schema plugin for coding domain."""
     
@@ -142,32 +161,33 @@ class CodingBudgetPlugin(BudgetPlugin):
     def version(self) -> str:
         return "1.0.0"
     
-    def allocate(self, total_tokens: int, task_type: str, 
+    def allocate(self, total_tokens: int, task_type: str,
                  context: Dict[str, Any]) -> Dict[str, int]:
         """Allocate budget with emphasis on tooling and location info."""
-        if task_type == "debug":
+        max_tokens, normalized_task = _normalize_budget_inputs(total_tokens, task_type, context)
+        if normalized_task == "debug":
             return {
-                "error_context": int(total_tokens * 0.35),
-                "relevant_code": int(total_tokens * 0.30),
-                "tooling": int(total_tokens * 0.15),
-                "documentation": int(total_tokens * 0.10),
-                "history": int(total_tokens * 0.10),
+                "error_context": int(max_tokens * 0.35),
+                "relevant_code": int(max_tokens * 0.30),
+                "tooling": int(max_tokens * 0.15),
+                "documentation": int(max_tokens * 0.10),
+                "history": int(max_tokens * 0.10),
             }
-        elif task_type == "implement":
+        elif normalized_task == "implement":
             return {
-                "specification": int(total_tokens * 0.25),
-                "relevant_code": int(total_tokens * 0.35),
-                "patterns": int(total_tokens * 0.15),
-                "tooling": int(total_tokens * 0.15),
-                "constraints": int(total_tokens * 0.10),
+                "specification": int(max_tokens * 0.25),
+                "relevant_code": int(max_tokens * 0.35),
+                "patterns": int(max_tokens * 0.15),
+                "tooling": int(max_tokens * 0.15),
+                "constraints": int(max_tokens * 0.10),
             }
         else:  # default
             return {
-                "relevant_code": int(total_tokens * 0.40),
-                "documentation": int(total_tokens * 0.20),
-                "tooling": int(total_tokens * 0.15),
-                "context": int(total_tokens * 0.15),
-                "history": int(total_tokens * 0.10),
+                "relevant_code": int(max_tokens * 0.40),
+                "documentation": int(max_tokens * 0.20),
+                "tooling": int(max_tokens * 0.15),
+                "context": int(max_tokens * 0.15),
+                "history": int(max_tokens * 0.10),
             }
     
     def get_priority_order(self, task_type: str) -> List[str]:
